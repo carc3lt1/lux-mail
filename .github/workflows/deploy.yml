@@ -17,7 +17,7 @@ jobs:
 
       - name: Descargar Lux v3.2.0
         run: |
-          curl -fsSL "https://github.com/carc3lt1/lux-lang/releases/download/v3.2.0/lux-linux-x86_64" -o ./lux
+          curl -fsSL "https://github.com/carc3lt1/lux-carc/releases/download/v3.2.0/lux-linux-x86_64" -o ./lux
           chmod +x ./lux
           ./lux --version
 

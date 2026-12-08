@@ -1,6 +1,6 @@
 # lux-mail
 
-Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v3.2.0](https://github.com/carc3lt1/lux-lang)** compilado a WebAssembly (`dist/edge.wasm`).
+Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v3.2.0](https://github.com/carc3lt1/lux-carc)** compilado a WebAssembly (`dist/edge.wasm`).
 
 ## Características
 - **Motor puro en Lux (`src/motor.lux`):** sanitización HTML, recorte de hilos citados, detección automática de códigos OTP/2FA, clasificación por categoría y parser de `/enviar`.
