@@ -1,0 +1,12 @@
+{
+  "name": "lux-mail",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "./build.sh",
+    "test": "node test/worker.test.mjs",
+    "check": "./build.sh && node test/worker.test.mjs",
+    "deploy": "wrangler deploy"
+  }
+}

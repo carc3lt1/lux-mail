@@ -1,0 +1,16 @@
+pide consola
+pide teclado
+
+importar "motor.lux"
+
+sea entrada: texto = ""
+mientras verdadero {
+    sea trozo: texto = leer()
+    si longitud(trozo) == 0 o trozo == "__FIN__" {
+        romper
+    }
+    entrada = entrada + trozo
+}
+
+sea salida: texto = despachar(entrada)
+muestra salida

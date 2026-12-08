@@ -1,0 +1,400 @@
+// =========================================================================
+// lux-mail · Módulo 1: Motor puro en Lux v3.2.0 (0 imports · caja cerrada)
+// =========================================================================
+
+funcion obtener(m: mapa<texto>, clave: texto, defecto: texto) -> texto {
+    si contiene(m, clave) {
+        retorna m[clave]
+    }
+    retorna defecto
+}
+
+funcion empieza_con_txt(t: texto, prefijo: texto) -> booleano {
+    sea lp: entero = longitud(prefijo)
+    si longitud(t) < lp {
+        retorna falso
+    }
+    retorna subcadena(t, 0, lp) == prefijo
+}
+
+funcion es_digito(c: texto) -> booleano {
+    retorna longitud(c) == 1 y contiene_texto("0123456789", c)
+}
+
+funcion es_letra_ascii(c: texto) -> booleano {
+    retorna longitud(c) == 1 y contiene_texto("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", c)
+}
+
+funcion escapar_html(t: texto) -> texto {
+    sea r: texto = reemplazar(t, "&", "&amp;")
+    r = reemplazar(r, "<", "&lt;")
+    r = reemplazar(r, ">", "&gt;")
+    r = reemplazar(r, "\"", "&quot;")
+    retorna r
+}
+
+funcion quitar_etiquetas_html(t: texto) -> texto {
+    sea n: entero = longitud(t)
+    sea i: entero = 0
+    sea dentro: booleano = falso
+    sea salida: texto = ""
+    mientras i < n {
+        sea c: texto = subcadena(t, i, i + 1)
+        si c == "<" {
+            dentro = verdadero
+        } sino si c == ">" {
+            dentro = falso
+        } sino si no dentro {
+            salida = salida + c
+        }
+        i = i + 1
+    }
+    retorna salida
+}
+
+funcion es_inicio_cita(linea_rec: texto) -> booleano {
+    si longitud(linea_rec) == 0 {
+        retorna falso
+    }
+    sea min: texto = a_minusculas(linea_rec)
+    si empieza_con_txt(linea_rec, ">") {
+        retorna verdadero
+    }
+    si empieza_con_txt(linea_rec, "---") o empieza_con_txt(linea_rec, "___") {
+        retorna verdadero
+    }
+    si empieza_con_txt(min, "de:") o empieza_con_txt(min, "from:") {
+        retorna verdadero
+    }
+    si contiene_texto(min, "escribió:") o contiene_texto(min, "escribio:") o contiene_texto(min, "wrote:") {
+        retorna verdadero
+    }
+    retorna falso
+}
+
+funcion limpiar_cuerpo_plano(cuerpo: texto) -> texto {
+    si longitud(recortar(cuerpo)) == 0 {
+        retorna ""
+    }
+    sea lineas: lista<texto> = dividir(cuerpo, "\n")
+    sea limpias: lista<texto> = []
+    para linea en lineas {
+        sea rec: texto = recortar(linea)
+        si es_inicio_cita(rec) {
+            romper
+        }
+        agregar(limpias, linea)
+    }
+    sea unido: texto = unir(limpias, "\n")
+    sea sin_tags: texto = recortar(quitar_etiquetas_html(unido))
+    si longitud(sin_tags) > 500 {
+        sin_tags = subcadena(sin_tags, 0, 500) + "..."
+    }
+    retorna escapar_html(sin_tags)
+}
+
+funcion es_ano_probable(codigo: texto) -> booleano {
+    si longitud(codigo) != 4 {
+        retorna falso
+    }
+    sea n: entero = a_entero(codigo)
+    retorna n >= 2020 y n <= 2035
+}
+
+funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
+    sea combinado: texto = asunto + " " + cuerpo
+    sea min: texto = a_minusculas(combinado)
+    sea contexto: booleano = contiene_texto(min, "código")
+        o contiene_texto(min, "codigo")
+        o contiene_texto(min, "code")
+        o contiene_texto(min, "otp")
+        o contiene_texto(min, "verific")
+        o contiene_texto(min, "token")
+        o contiene_texto(min, "pin")
+        o contiene_texto(min, "clave")
+        o contiene_texto(min, "acceso")
+        o contiene_texto(min, "login")
+        o contiene_texto(min, "autentic")
+    si no contexto {
+        retorna ""
+    }
+
+    sea n: entero = longitud(combinado)
+    sea i: entero = 0
+    sea candidato_corto: texto = ""
+
+    mientras i < n {
+        sea c: texto = subcadena(combinado, i, i + 1)
+        si es_digito(c) {
+            sea inicio: entero = i
+            mientras i < n y es_digito(subcadena(combinado, i, i + 1)) {
+                i = i + 1
+            }
+            sea fin: entero = i
+            sea largo: entero = fin - inicio
+            si largo >= 4 y largo <= 8 {
+                sea ant_letra: booleano = inicio > 0 y es_letra_ascii(subcadena(combinado, inicio - 1, inicio))
+                sea sig_letra: booleano = fin < n y es_letra_ascii(subcadena(combinado, fin, fin + 1))
+                si no ant_letra y no sig_letra {
+                    sea cand: texto = subcadena(combinado, inicio, fin)
+                    si largo >= 6 {
+                        retorna cand
+                    }
+                    si longitud(candidato_corto) == 0 y no es_ano_probable(cand) {
+                        candidato_corto = cand
+                    }
+                }
+            }
+        } sino {
+            i = i + 1
+        }
+    }
+    retorna candidato_corto
+}
+
+funcion detectar_etiqueta(remitente: texto, asunto: texto, otp: texto) -> texto {
+    si longitud(otp) > 0 {
+        retorna "🔐 <b>Código 2FA / Verificación</b>"
+    }
+    sea txt: texto = a_minusculas(remitente + " " + asunto)
+    si contiene_texto(txt, "factura") o contiene_texto(txt, "pago") o contiene_texto(txt, "banco") o contiene_texto(txt, "recibo") o contiene_texto(txt, "invoice") o contiene_texto(txt, "payment") {
+        retorna "💳 <b>Finanzas / Facturación</b>"
+    }
+    si contiene_texto(txt, "alerta") o contiene_texto(txt, "seguridad") o contiene_texto(txt, "security") o contiene_texto(txt, "contraseña") o contiene_texto(txt, "password") {
+        retorna "🛡️ <b>Alerta de Seguridad</b>"
+    }
+    retorna "🚨 <b>Nuevo Correo Entrante</b>"
+}
+
+funcion normalizar_asunto_respuesta(asunto: texto) -> texto {
+    sea rec: texto = recortar(asunto)
+    si longitud(rec) == 0 {
+        retorna "Re: Sin Asunto"
+    }
+    si empieza_con_txt(a_minusculas(rec), "re:") {
+        retorna rec
+    }
+    retorna "Re: " + rec
+}
+
+funcion formatear_html_saliente(cuerpo: texto) -> texto {
+    sea seguro: texto = escapar_html(cuerpo)
+    sea con_br: texto = reemplazar(seguro, "\n", "<br>")
+    retorna "<p>" + con_br + "</p>"
+}
+
+funcion procesar_correo_entrante(datos: mapa<texto>) -> mapa<texto> {
+    sea remitente: texto = obtener(datos, "remitente", "Desconocido")
+    sea asunto: texto = obtener(datos, "asunto", "Sin Asunto")
+    sea cuerpo_plano: texto = obtener(datos, "cuerpo_plano", "")
+    sea tiene_html: texto = obtener(datos, "tiene_html", "false")
+    sea ref_id: texto = obtener(datos, "ref_id", "")
+
+    sea safe_from: texto = escapar_html(remitente)
+    sea safe_subject: texto = escapar_html(asunto)
+    sea safe_ref: texto = escapar_html(ref_id)
+
+    sea cuerpo_limpio: texto = limpiar_cuerpo_plano(cuerpo_plano)
+    sea enviar_html: texto = "false"
+    sea cuerpo_final: texto = cuerpo_limpio
+
+    si longitud(cuerpo_limpio) == 0 {
+        si tiene_html == "true" {
+            cuerpo_final = "📄 <b>Contenido visual HTML detectado.</b>\nSe ha generado un archivo adjunto para que puedas abrirlo y verlo con su diseño original."
+            enviar_html = "true"
+        } sino {
+            cuerpo_final = "No se pudo extraer el texto. Revisa la copia original."
+        }
+    }
+
+    sea otp: texto = detectar_otp(asunto, cuerpo_plano)
+    sea encabezado: texto = detectar_etiqueta(remitente, asunto, otp)
+
+    sea bloque_otp: texto = ""
+    si longitud(otp) > 0 {
+        bloque_otp = "\n🔑 <b>Código detectado:</b> <code>" + otp + "</code>\n"
+    }
+
+    sea telegram_html: texto = encabezado
+        + "\n"
+        + bloque_otp
+        + "\n<b>De:</b> <code>" + safe_from + "</code>"
+        + "\n<b>Asunto:</b> <code>" + safe_subject + "</code>"
+        + "\n\n<b>Mensaje:</b>\n" + cuerpo_final
+        + "\n\n<b>Ref:</b> <code>" + safe_ref + "</code>"
+
+    sea res: mapa<texto> = {}
+    res["ok"] = "true"
+    res["telegram_html"] = telegram_html
+    res["enviar_html"] = enviar_html
+    res["otp"] = otp
+    res["safe_from"] = safe_from
+    res["safe_subject"] = safe_subject
+    res["cuerpo_respaldo"] = cuerpo_final
+    res["asunto_respuesta"] = normalizar_asunto_respuesta(asunto)
+    retorna res
+}
+
+funcion parsear_comando_enviar(datos: mapa<texto>) -> mapa<texto> {
+    sea texto_cmd: texto = recortar(obtener(datos, "texto", ""))
+    sea res: mapa<texto> = {}
+
+    si no empieza_con_txt(texto_cmd, "/enviar") {
+        res["ok"] = "false"
+        res["error"] = "Comando inválido"
+        retorna res
+    }
+
+    sea resto: texto = recortar(subcadena(texto_cmd, 7, longitud(texto_cmd)))
+    si no contiene_texto(resto, "|") {
+        res["ok"] = "false"
+        res["error"] = "⚠️ <b>Formato incorrecto.</b>\n\nRecuerda usar la barra vertical (<code>|</code>) para separar el asunto del mensaje.\nEjemplo: <code>/enviar correo@destino.com Asunto | Mensaje</code>"
+        retorna res
+    }
+
+    sea partes: lista<texto> = dividir(resto, "|")
+    sea cabecera: texto = recortar(partes[0])
+
+    sea piezas_cuerpo: lista<texto> = []
+    sea idx: entero = 1
+    mientras idx < longitud(partes) {
+        agregar(piezas_cuerpo, partes[idx])
+        idx = idx + 1
+    }
+    sea cuerpo: texto = recortar(unir(piezas_cuerpo, "|"))
+
+    sea tokens: lista<texto> = dividir(cabecera, " ")
+    sea para_email: texto = ""
+    sea palabras_asunto: lista<texto> = []
+    para tok en tokens {
+        sea t: texto = recortar(tok)
+        si longitud(t) == 0 {
+            continuar
+        }
+        si longitud(para_email) == 0 {
+            para_email = t
+        } sino {
+            agregar(palabras_asunto, t)
+        }
+    }
+
+    si longitud(para_email) == 0 o no contiene_texto(para_email, "@") o no contiene_texto(para_email, ".") {
+        res["ok"] = "false"
+        res["error"] = "⚠️ <b>Correo destino inválido.</b>\nEjemplo: <code>/enviar usuario@dominio.com Asunto | Mensaje</code>"
+        retorna res
+    }
+    si longitud(cuerpo) == 0 {
+        res["ok"] = "false"
+        res["error"] = "⚠️ <b>El cuerpo del mensaje está vacío.</b>"
+        retorna res
+    }
+
+    sea asunto: texto = unir(palabras_asunto, " ")
+    si longitud(asunto) == 0 {
+        asunto = "Sin Asunto"
+    }
+
+    res["ok"] = "true"
+    res["para"] = para_email
+    res["asunto"] = asunto
+    res["cuerpo"] = cuerpo
+    res["html_cuerpo"] = formatear_html_saliente(cuerpo)
+    retorna res
+}
+
+funcion despachar(json_entrada: texto) -> texto {
+    sea datos: mapa<texto> = json_a_mapa(json_entrada)
+    sea accion: texto = obtener(datos, "accion", "")
+    sea res: mapa<texto> = {}
+
+    coincidir accion {
+        "correo_entrante" => {
+            res = procesar_correo_entrante(datos)
+        }
+        "comando_enviar" => {
+            res = parsear_comando_enviar(datos)
+        }
+        "formatear_respuesta" => {
+            res["ok"] = "true"
+            res["html_cuerpo"] = formatear_html_saliente(obtener(datos, "texto", ""))
+            res["asunto_respuesta"] = normalizar_asunto_respuesta(obtener(datos, "asunto", "Sin Asunto"))
+        }
+        "escapar_adjunto" => {
+            sea nombre: texto = obtener(datos, "nombre", "adjunto")
+            res["ok"] = "true"
+            res["caption"] = "📎 <code>" + escapar_html(nombre) + "</code>"
+        }
+        _ => {
+            res["ok"] = "false"
+            res["error"] = "Acción desconocida: " + accion
+        }
+    }
+    retorna mapa_a_json(res)
+}
+
+// ======================== PRUEBAS UNITARIAS LUX ========================
+
+funcion prueba_escape_html_y_adjuntos() {
+    afirmar_igual(escapar_html("<script>&\"</script>"), "&lt;script&gt;&amp;&quot;&lt;/script&gt;")
+    sea salida: texto = despachar("{\"accion\":\"escapar_adjunto\",\"nombre\":\"factura_<2026>&1.pdf\"}")
+    sea m: mapa<texto> = json_a_mapa(salida)
+    afirmar_igual(m["caption"], "📎 <code>factura_&lt;2026&gt;&amp;1.pdf</code>")
+}
+
+funcion prueba_limpieza_historial_y_otp() {
+    sea entrada: mapa<texto> = {}
+    entrada["accion"] = "correo_entrante"
+    entrada["remitente"] = "GitHub <noreply@github.com>"
+    entrada["asunto"] = "Tu código de verificación 2026"
+    entrada["cuerpo_plano"] = "Hola usuario,\nTu código de acceso es 849201 para confirmar.\n\nDe: alguien@test.com\n> mensaje viejo citado"
+    entrada["tiene_html"] = "false"
+    entrada["ref_id"] = "<msg-123@github.com>"
+
+    sea res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(entrada)))
+    afirmar_igual(res["ok"], "true")
+    afirmar_igual(res["otp"], "849201")
+    afirmar(contiene_texto(res["telegram_html"], "<code>849201</code>"), "debe resaltar el OTP")
+    afirmar(no contiene_texto(res["telegram_html"], "mensaje viejo citado"), "debe cortar historial")
+    afirmar_igual(res["asunto_respuesta"], "Re: Tu código de verificación 2026")
+}
+
+funcion prueba_correo_solo_html() {
+    sea entrada: mapa<texto> = {}
+    entrada["accion"] = "correo_entrante"
+    entrada["remitente"] = "Banco <avisos@banco.gt>"
+    entrada["asunto"] = "Factura mensual"
+    entrada["cuerpo_plano"] = ""
+    entrada["tiene_html"] = "true"
+    entrada["ref_id"] = "<inv-9@banco.gt>"
+
+    sea res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(entrada)))
+    afirmar_igual(res["enviar_html"], "true")
+    afirmar(contiene_texto(res["telegram_html"], "Finanzas / Facturación"), "debe etiquetar factura")
+}
+
+funcion prueba_comando_enviar_valido_e_invalido() {
+    sea ok_in: mapa<texto> = {}
+    ok_in["accion"] = "comando_enviar"
+    ok_in["texto"] = "/enviar cliente@dominio.com Hola Mundo | Línea 1 <segura>\nPrecio A | B"
+    sea ok_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(ok_in)))
+    afirmar_igual(ok_res["ok"], "true")
+    afirmar_igual(ok_res["para"], "cliente@dominio.com")
+    afirmar_igual(ok_res["asunto"], "Hola Mundo")
+    afirmar_igual(ok_res["html_cuerpo"], "<p>Línea 1 &lt;segura&gt;<br>Precio A | B</p>")
+
+    sea mal_in: mapa<texto> = {}
+    mal_in["accion"] = "comando_enviar"
+    mal_in["texto"] = "/enviar sin_barra_vertical"
+    sea mal_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(mal_in)))
+    afirmar_igual(mal_res["ok"], "false")
+}
+
+funcion prueba_respuesta_no_duplica_re() {
+    sea r_in: mapa<texto> = {}
+    r_in["accion"] = "formatear_respuesta"
+    r_in["asunto"] = "Re: Proyecto Lux"
+    r_in["texto"] = "Listo & <probado>\nSaludos"
+    sea r_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(r_in)))
+    afirmar_igual(r_res["asunto_respuesta"], "Re: Proyecto Lux")
+    afirmar_igual(r_res["html_cuerpo"], "<p>Listo &amp; &lt;probado&gt;<br>Saludos</p>")
+}
