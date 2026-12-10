@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 env:
-  LUX_VERSION: v4.4.1
+  LUX_VERSION: v4.5.0
 
 jobs:
   deploy:
@@ -26,7 +26,7 @@ jobs:
 
       - name: Compilar WASM y correr pruebas
         run: |
-          LUX=./lux ./build.sh
+          LUX_FIRMAR=1 LUX_AUTOR_FIRMA="CARC3LT-CI" LUX=./lux ./build.sh
           node test/worker.test.mjs
 
       - name: Desplegar en Cloudflare Workers

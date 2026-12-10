@@ -1,0 +1,18 @@
+[proyecto]
+nombre = "lux-mail"
+version = "1.0.0"
+entrada = "src/edge.lux"
+salida = "dist/edge.wasm"
+
+[limites]
+max_memoria_mb = 32
+
+[seguridad]
+permisos_permitidos = ["consola", "teclado"]
+firmar = true
+autor_firma = "CARC3LT"
+requerir_sello = true
+
+[perfil.prod]
+salida = "dist/edge.wasm"
+max_memoria_mb = 16
