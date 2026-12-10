@@ -5,32 +5,51 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   LUX_VERSION: v4.5.0
 
+concurrency:
+  group: lux-mail-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Descargar Lux ${{ env.LUX_VERSION }}
+      - name: Descargar Lux
         run: |
-          curl -fsSL "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64" -o ./lux
+          curl -fsSL \
+            "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64" \
+            -o ./lux
+
           chmod +x ./lux
           ./lux --version
 
-      - name: Compilar WASM y correr pruebas
+      - name: Compilar y firmar
+        env:
+          LUX_FIRMAR: "1"
+          LUX_AUTOR_FIRMA: "CARC3LT-CI"
         run: |
-          LUX_FIRMAR=1 LUX_AUTOR_FIRMA="CARC3LT-CI" LUX=./lux ./build.sh
-          node test/worker.test.mjs
+          LUX=./lux ./build.sh
 
-      - name: Desplegar en Cloudflare Workers
+      - name: Pruebas del Worker
+        run: node test/worker.test.mjs
+
+      - name: Desplegar
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@latest deploy
+        run: npx --yes wrangler@4 deploy
