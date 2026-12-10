@@ -1,5 +1,5 @@
 // =========================================================================
-// lux-mail · Módulo 1: Motor puro en Lux v3.2.0 (0 imports · caja cerrada)
+// lux-mail · Módulo 1: Motor puro en Lux (0 imports · caja cerrada)
 // =========================================================================
 
 funcion obtener(m: mapa<texto>, clave: texto, defecto: texto) -> texto {
@@ -33,23 +33,173 @@ funcion escapar_html(t: texto) -> texto {
     retorna r
 }
 
-funcion quitar_etiquetas_html(t: texto) -> texto {
+funcion decodificar_entidades_html(t: texto) -> texto {
+    sea r: texto = reemplazar(t, "&nbsp;", " ")
+    r = reemplazar(r, "&#160;", " ")
+    r = reemplazar(r, "&quot;", "\"")
+    r = reemplazar(r, "&#34;", "\"")
+    r = reemplazar(r, "&#39;", "'")
+    r = reemplazar(r, "&apos;", "'")
+    r = reemplazar(r, "&lt;", "<")
+    r = reemplazar(r, "&gt;", ">")
+    r = reemplazar(r, "&ndash;", "-")
+    r = reemplazar(r, "&mdash;", "-")
+    r = reemplazar(r, "&amp;", "&")
+    retorna r
+}
+
+funcion es_delim_tag(t: texto, pos: entero) -> booleano {
+    si pos >= longitud(t) {
+        retorna verdadero
+    }
+    sea c: texto = subcadena(t, pos, pos + 1)
+    retorna c == ">" o c == " " o c == "/" o c == "\n" o c == "\r" o c == "\t"
+}
+
+funcion buscar_texto_desde(t: texto, patron: texto, inicio: entero) -> entero {
     sea n: entero = longitud(t)
-    sea i: entero = 0
-    sea dentro: booleano = falso
-    sea salida: texto = ""
-    mientras i < n {
-        sea c: texto = subcadena(t, i, i + 1)
-        si c == "<" {
-            dentro = verdadero
-        } sino si c == ">" {
-            dentro = falso
-        } sino si no dentro {
-            salida = salida + c
+    sea m: entero = longitud(patron)
+    si m == 0 o inicio < 0 o inicio + m > n {
+        retorna -1
+    }
+    sea i: entero = inicio
+    sea limite: entero = n - m
+    mientras i <= limite {
+        si subcadena(t, i, i + m) == patron {
+            retorna i
         }
         i = i + 1
     }
-    retorna salida
+    retorna -1
+}
+
+funcion buscar_cierre_tag(html: texto, cierre_min: texto, desde: entero) -> entero {
+    sea n: entero = longitud(html)
+    sea m: entero = longitud(cierre_min)
+    sea i: entero = desde
+    mientras i + m <= n {
+        si subcadena(html, i, i + 1) == "<" {
+            si a_minusculas(subcadena(html, i, i + m)) == cierre_min {
+                retorna i + m
+            }
+        }
+        i = i + 1
+    }
+    retorna n
+}
+
+funcion es_tag_salto_bloque(tag_min: texto) -> booleano {
+    retorna empieza_con_txt(tag_min, "<br")
+        o empieza_con_txt(tag_min, "</p")
+        o empieza_con_txt(tag_min, "</div")
+        o empieza_con_txt(tag_min, "</tr")
+        o empieza_con_txt(tag_min, "</li")
+        o empieza_con_txt(tag_min, "</h1")
+        o empieza_con_txt(tag_min, "</h2")
+        o empieza_con_txt(tag_min, "</h3")
+        o empieza_con_txt(tag_min, "</h4")
+        o empieza_con_txt(tag_min, "</h5")
+        o empieza_con_txt(tag_min, "</h6")
+}
+
+funcion extraer_texto_html(html: texto) -> texto {
+    sea n: entero = longitud(html)
+    si n == 0 {
+        retorna ""
+    }
+    sea partes: lista<texto> = []
+    sea i: entero = 0
+    sea texto_inicio: entero = 0
+
+    mientras i < n {
+        si subcadena(html, i, i + 1) == "<" {
+            si i > texto_inicio {
+                agregar(partes, subcadena(html, texto_inicio, i))
+            }
+
+            sea fin_look: entero = i + 10
+            si fin_look > n {
+                fin_look = n
+            }
+            sea tag_min: texto = a_minusculas(subcadena(html, i, fin_look))
+
+            si empieza_con_txt(tag_min, "<!--") {
+                sea fin_com: entero = buscar_texto_desde(html, "-->", i + 4)
+                si fin_com < 0 {
+                    i = n
+                } sino {
+                    i = fin_com + 3
+                }
+                texto_inicio = i
+                continuar
+            }
+
+            si empieza_con_txt(tag_min, "<style") y es_delim_tag(html, i + 6) {
+                i = buscar_cierre_tag(html, "</style>", i + 6)
+                texto_inicio = i
+                continuar
+            }
+
+            si empieza_con_txt(tag_min, "<script") y es_delim_tag(html, i + 7) {
+                i = buscar_cierre_tag(html, "</script>", i + 7)
+                texto_inicio = i
+                continuar
+            }
+
+            si empieza_con_txt(tag_min, "<head") y es_delim_tag(html, i + 5) {
+                i = buscar_cierre_tag(html, "</head>", i + 5)
+                texto_inicio = i
+                continuar
+            }
+
+            si es_tag_salto_bloque(tag_min) {
+                agregar(partes, "\n")
+            }
+
+            sea cierre: entero = buscar_texto_desde(html, ">", i + 1)
+            si cierre < 0 {
+                i = n
+            } sino {
+                i = cierre + 1
+            }
+            texto_inicio = i
+        } sino {
+            i = i + 1
+        }
+    }
+
+    si texto_inicio < n {
+        agregar(partes, subcadena(html, texto_inicio, n))
+    }
+
+    retorna decodificar_entidades_html(unir(partes, ""))
+}
+
+funcion quitar_etiquetas_html(t: texto) -> texto {
+    retorna extraer_texto_html(t)
+}
+
+funcion normalizar_lineas(t: texto) -> texto {
+    sea norm: texto = reemplazar(t, "\r\n", "\n")
+    norm = reemplazar(norm, "\r", "\n")
+    sea lineas: lista<texto> = dividir(norm, "\n")
+    sea salida: lista<texto> = []
+    sea previa_vacia: booleano = verdadero
+
+    para linea en lineas {
+        sea rec: texto = recortar(linea)
+        si longitud(rec) == 0 {
+            si no previa_vacia {
+                agregar(salida, "")
+                previa_vacia = verdadero
+            }
+        } sino {
+            agregar(salida, rec)
+            previa_vacia = falso
+        }
+    }
+
+    retorna recortar(unir(salida, "\n"))
 }
 
 funcion es_inicio_cita(linea_rec: texto) -> booleano {
@@ -72,11 +222,13 @@ funcion es_inicio_cita(linea_rec: texto) -> booleano {
     retorna falso
 }
 
-funcion limpiar_cuerpo_plano(cuerpo: texto) -> texto {
+funcion recortar_historial(cuerpo: texto) -> texto {
     si longitud(recortar(cuerpo)) == 0 {
         retorna ""
     }
-    sea lineas: lista<texto> = dividir(cuerpo, "\n")
+    sea norm: texto = reemplazar(cuerpo, "\r\n", "\n")
+    norm = reemplazar(norm, "\r", "\n")
+    sea lineas: lista<texto> = dividir(norm, "\n")
     sea limpias: lista<texto> = []
     para linea en lineas {
         sea rec: texto = recortar(linea)
@@ -85,8 +237,15 @@ funcion limpiar_cuerpo_plano(cuerpo: texto) -> texto {
         }
         agregar(limpias, linea)
     }
-    sea unido: texto = unir(limpias, "\n")
-    sea sin_tags: texto = recortar(quitar_etiquetas_html(unido))
+    retorna unir(limpias, "\n")
+}
+
+funcion limpiar_cuerpo_plano(cuerpo: texto) -> texto {
+    sea sin_citas: texto = recortar_historial(cuerpo)
+    si longitud(recortar(sin_citas)) == 0 {
+        retorna ""
+    }
+    sea sin_tags: texto = normalizar_lineas(extraer_texto_html(sin_citas))
     si longitud(sin_tags) > 500 {
         sin_tags = subcadena(sin_tags, 0, 500) + "..."
     }
@@ -101,8 +260,27 @@ funcion es_ano_probable(codigo: texto) -> booleano {
     retorna n >= 2020 y n <= 2035
 }
 
+funcion limpiar_urls_para_otp(t: texto) -> texto {
+    sea norm: texto = reemplazar(t, "\r", " ")
+    norm = reemplazar(norm, "\n", " ")
+    norm = reemplazar(norm, "\t", " ")
+    sea tokens: lista<texto> = dividir(norm, " ")
+    sea seguros: lista<texto> = []
+    para tok en tokens {
+        si longitud(tok) == 0 {
+            continuar
+        }
+        sea low: texto = a_minusculas(tok)
+        si contiene_texto(low, "http://") o contiene_texto(low, "https://") o contiene_texto(low, "www.") o contiene_texto(low, "mailto:") {
+            continuar
+        }
+        agregar(seguros, tok)
+    }
+    retorna unir(seguros, " ")
+}
+
 funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
-    sea combinado: texto = asunto + " " + cuerpo
+    sea combinado: texto = limpiar_urls_para_otp(asunto + " " + cuerpo)
     sea min: texto = a_minusculas(combinado)
     sea contexto: booleano = contiene_texto(min, "código")
         o contiene_texto(min, "codigo")
@@ -115,6 +293,12 @@ funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
         o contiene_texto(min, "acceso")
         o contiene_texto(min, "login")
         o contiene_texto(min, "autentic")
+        o contiene_texto(min, "2fa")
+        o contiene_texto(min, "mfa")
+        o contiene_texto(min, "passcode")
+        o contiene_texto(min, "confirmac")
+        o contiene_texto(min, "un solo uso")
+        o contiene_texto(min, "seguridad")
     si no contexto {
         retorna ""
     }
@@ -132,17 +316,56 @@ funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
             }
             sea fin: entero = i
             sea largo: entero = fin - inicio
+
+            sea ant: texto = ""
+            si inicio > 0 {
+                ant = subcadena(combinado, inicio - 1, inicio)
+            }
+            sea sig: texto = ""
+            si fin < n {
+                sig = subcadena(combinado, fin, fin + 1)
+            }
+
+            sea prefijo_invalido: booleano = es_letra_ascii(ant)
+                o ant == "$" o ant == "€" o ant == "£" o ant == "/" o ant == "#" o ant == "."
+            sea sufijo_invalido: booleano = es_letra_ascii(sig)
+                o sig == "%" o sig == "/"
+                o (sig == "." y fin + 1 < n y es_digito(subcadena(combinado, fin + 1, fin + 2)))
+
+            si prefijo_invalido o sufijo_invalido {
+                continuar
+            }
+
+            // Formato agrupado 3+3 (ej. 482-915 o 482 915), evitando teléfonos (123-456-7890)
+            si largo == 3 y ant != "-" y (sig == "-" o sig == " ") y fin + 4 <= n {
+                sea d1: texto = subcadena(combinado, fin + 1, fin + 2)
+                sea d2: texto = subcadena(combinado, fin + 2, fin + 3)
+                sea d3: texto = subcadena(combinado, fin + 3, fin + 4)
+                si es_digito(d1) y es_digito(d2) y es_digito(d3) {
+                    sea desp: texto = ""
+                    si fin + 4 < n {
+                        desp = subcadena(combinado, fin + 4, fin + 5)
+                    }
+                    si no es_digito(desp) y no es_letra_ascii(desp) y desp != "-" y desp != "/" y desp != "." {
+                        retorna subcadena(combinado, inicio, fin) + d1 + d2 + d3
+                    }
+                }
+            }
+
+            // Evitar componentes de fecha/teléfono pegados con guion (ej. 2026-12-10)
+            sea es_compuesto_guion: booleano = (ant == "-" y inicio >= 2 y es_digito(subcadena(combinado, inicio - 2, inicio - 1)))
+                o (sig == "-" y fin + 1 < n y es_digito(subcadena(combinado, fin + 1, fin + 2)))
+            si es_compuesto_guion {
+                continuar
+            }
+
             si largo >= 4 y largo <= 8 {
-                sea ant_letra: booleano = inicio > 0 y es_letra_ascii(subcadena(combinado, inicio - 1, inicio))
-                sea sig_letra: booleano = fin < n y es_letra_ascii(subcadena(combinado, fin, fin + 1))
-                si no ant_letra y no sig_letra {
-                    sea cand: texto = subcadena(combinado, inicio, fin)
-                    si largo >= 6 {
-                        retorna cand
-                    }
-                    si longitud(candidato_corto) == 0 y no es_ano_probable(cand) {
-                        candidato_corto = cand
-                    }
+                sea cand: texto = subcadena(combinado, inicio, fin)
+                si largo >= 6 {
+                    retorna cand
+                }
+                si longitud(candidato_corto) == 0 y no es_ano_probable(cand) {
+                    candidato_corto = cand
                 }
             }
         } sino {
@@ -150,6 +373,39 @@ funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
         }
     }
     retorna candidato_corto
+}
+
+funcion evaluar_autenticacion(auth_results: texto) -> mapa<texto> {
+    sea res: mapa<texto> = {}
+    sea limpio: texto = recortar(auth_results)
+    si longitud(limpio) == 0 {
+        res["estado"] = "ninguno"
+        res["linea"] = ""
+        retorna res
+    }
+
+    sea min: texto = a_minusculas(limpio)
+    sea dmarc_fail: booleano = contiene_texto(min, "dmarc=fail")
+    sea spf_fail: booleano = contiene_texto(min, "spf=fail") o contiene_texto(min, "spf=softfail")
+    sea dkim_fail: booleano = contiene_texto(min, "dkim=fail")
+    sea dmarc_pass: booleano = contiene_texto(min, "dmarc=pass")
+    sea spf_pass: booleano = contiene_texto(min, "spf=pass")
+    sea dkim_pass: booleano = contiene_texto(min, "dkim=pass")
+
+    si dmarc_fail o (spf_fail y dkim_fail) {
+        res["estado"] = "alerta"
+        res["linea"] = "\n<b>Seguridad:</b> ⚠️ Posible spoofing (falló SPF/DKIM/DMARC)"
+    } sino si dmarc_pass o (spf_pass y dkim_pass) {
+        res["estado"] = "verificado"
+        res["linea"] = "\n<b>Seguridad:</b> ✅ Remitente verificado (SPF/DKIM/DMARC)"
+    } sino si spf_pass o dkim_pass {
+        res["estado"] = "parcial"
+        res["linea"] = "\n<b>Seguridad:</b> 🟡 Verificación parcial"
+    } sino {
+        res["estado"] = "desconocido"
+        res["linea"] = ""
+    }
+    retorna res
 }
 
 funcion detectar_etiqueta(remitente: texto, asunto: texto, otp: texto) -> texto {
@@ -183,43 +439,80 @@ funcion formatear_html_saliente(cuerpo: texto) -> texto {
     retorna "<p>" + con_br + "</p>"
 }
 
+funcion es_email_basico_valido(correo: texto) -> booleano {
+    si longitud(correo) < 5 o contiene_texto(correo, " ") {
+        retorna falso
+    }
+    sea arroba: entero = buscar_texto_desde(correo, "@", 0)
+    si arroba <= 0 o arroba >= longitud(correo) - 3 {
+        retorna falso
+    }
+    sea punto: entero = buscar_texto_desde(correo, ".", arroba + 2)
+    retorna punto > arroba + 1 y punto < longitud(correo) - 1
+}
+
 funcion procesar_correo_entrante(datos: mapa<texto>) -> mapa<texto> {
     sea remitente: texto = obtener(datos, "remitente", "Desconocido")
+    sea reply_to_raw: texto = recortar(obtener(datos, "reply_to", ""))
     sea asunto: texto = obtener(datos, "asunto", "Sin Asunto")
     sea cuerpo_plano: texto = obtener(datos, "cuerpo_plano", "")
+    sea cuerpo_html: texto = obtener(datos, "cuerpo_html", "")
     sea tiene_html: texto = obtener(datos, "tiene_html", "false")
     sea ref_id: texto = obtener(datos, "ref_id", "")
+    sea auth_results: texto = obtener(datos, "auth_results", "")
 
     sea safe_from: texto = escapar_html(remitente)
     sea safe_subject: texto = escapar_html(asunto)
     sea safe_ref: texto = escapar_html(ref_id)
 
+    sea texto_otp_fuente: texto = recortar_historial(cuerpo_plano)
     sea cuerpo_limpio: texto = limpiar_cuerpo_plano(cuerpo_plano)
     sea enviar_html: texto = "false"
     sea cuerpo_final: texto = cuerpo_limpio
 
     si longitud(cuerpo_limpio) == 0 {
         si tiene_html == "true" {
-            cuerpo_final = "📄 <b>Contenido visual HTML detectado.</b>\nSe ha generado un archivo adjunto para que puedas abrirlo y verlo con su diseño original."
             enviar_html = "true"
+            si longitud(recortar(cuerpo_html)) > 0 {
+                sea html_texto: texto = normalizar_lineas(extraer_texto_html(cuerpo_html))
+                texto_otp_fuente = recortar_historial(html_texto)
+                sea preview_html: texto = limpiar_cuerpo_plano(html_texto)
+                si longitud(preview_html) > 0 {
+                    cuerpo_final = preview_html + "\n\n<i>📄 Se adjunta correo_original.html para ver el diseño completo.</i>"
+                } sino {
+                    cuerpo_final = "📄 <b>Contenido visual HTML detectado.</b>\nSe ha generado un archivo adjunto para que puedas abrirlo y verlo con su diseño original."
+                }
+            } sino {
+                cuerpo_final = "📄 <b>Contenido visual HTML detectado.</b>\nSe ha generado un archivo adjunto para que puedas abrirlo y verlo con su diseño original."
+            }
         } sino {
             cuerpo_final = "No se pudo extraer el texto. Revisa la copia original."
         }
     }
 
-    sea otp: texto = detectar_otp(asunto, cuerpo_plano)
+    sea otp: texto = detectar_otp(asunto, texto_otp_fuente)
     sea encabezado: texto = detectar_etiqueta(remitente, asunto, otp)
+    sea auth_info: mapa<texto> = evaluar_autenticacion(auth_results)
 
     sea bloque_otp: texto = ""
     si longitud(otp) > 0 {
         bloque_otp = "\n🔑 <b>Código detectado:</b> <code>" + otp + "</code>\n"
     }
 
+    sea reply_to_final: texto = remitente
+    sea linea_reply_to: texto = ""
+    si longitud(reply_to_raw) > 0 y a_minusculas(reply_to_raw) != a_minusculas(recortar(remitente)) {
+        reply_to_final = reply_to_raw
+        linea_reply_to = "\n<b>Responder a:</b> <code>" + escapar_html(reply_to_raw) + "</code>"
+    }
+
     sea telegram_html: texto = encabezado
         + "\n"
         + bloque_otp
         + "\n<b>De:</b> <code>" + safe_from + "</code>"
+        + linea_reply_to
         + "\n<b>Asunto:</b> <code>" + safe_subject + "</code>"
+        + auth_info["linea"]
         + "\n\n<b>Mensaje:</b>\n" + cuerpo_final
         + "\n\n<b>Ref:</b> <code>" + safe_ref + "</code>"
 
@@ -228,6 +521,8 @@ funcion procesar_correo_entrante(datos: mapa<texto>) -> mapa<texto> {
     res["telegram_html"] = telegram_html
     res["enviar_html"] = enviar_html
     res["otp"] = otp
+    res["auth_estado"] = auth_info["estado"]
+    res["reply_to"] = reply_to_final
     res["safe_from"] = safe_from
     res["safe_subject"] = safe_subject
     res["cuerpo_respaldo"] = cuerpo_final
@@ -278,7 +573,7 @@ funcion parsear_comando_enviar(datos: mapa<texto>) -> mapa<texto> {
         }
     }
 
-    si longitud(para_email) == 0 o no contiene_texto(para_email, "@") o no contiene_texto(para_email, ".") {
+    si no es_email_basico_valido(para_email) {
         res["ok"] = "false"
         res["error"] = "⚠️ <b>Correo destino inválido.</b>\nEjemplo: <code>/enviar usuario@dominio.com Asunto | Mensaje</code>"
         retorna res
@@ -372,6 +667,68 @@ funcion prueba_correo_solo_html() {
     afirmar(contiene_texto(res["telegram_html"], "Finanzas / Facturación"), "debe etiquetar factura")
 }
 
+funcion prueba_html_con_style_y_otp_agrupado() {
+    sea entrada: mapa<texto> = {}
+    entrada["accion"] = "correo_entrante"
+    entrada["remitente"] = "Seguridad <no-reply@servicio.com>"
+    entrada["asunto"] = "Verifica tu acceso"
+    entrada["cuerpo_plano"] = ""
+    entrada["cuerpo_html"] = "<html><head><title>Ignore</title><style>.box{color:#202699}</style></head><body><!-- comentario 111222 --><header><p>Hola&nbsp;CARC3LT</p></header><p>Tu código de verificación es <b>482-915</b></p></body></html>"
+    entrada["tiene_html"] = "true"
+    entrada["ref_id"] = "<otp-html@servicio.com>"
+
+    sea res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(entrada)))
+    afirmar_igual(res["enviar_html"], "true")
+    afirmar_igual(res["otp"], "482915")
+    afirmar(contiene_texto(res["telegram_html"], "Hola CARC3LT"), "debe preservar header y decodificar nbsp")
+    afirmar(no contiene_texto(res["telegram_html"], "202699"), "debe ignorar bloque style")
+    afirmar(no contiene_texto(res["telegram_html"], "111222"), "debe ignorar comentarios HTML")
+}
+
+funcion prueba_otp_ignora_urls_fechas_y_precios() {
+    sea entrada: mapa<texto> = {}
+    entrada["accion"] = "correo_entrante"
+    entrada["remitente"] = "Pagos <alertas@pagos.gt>"
+    entrada["asunto"] = "Confirmación de acceso"
+    entrada["cuerpo_plano"] = "Abre https://pagos.gt/verify/999888 para revisar tu saldo de $125000 o llama al 502-4123-5678 (fecha 2026-12-10). Código:739104"
+    entrada["tiene_html"] = "false"
+    entrada["ref_id"] = "<url-test@pagos.gt>"
+
+    sea res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(entrada)))
+    afirmar_igual(res["otp"], "739104")
+}
+
+funcion prueba_autenticacion_y_reply_to() {
+    sea ok_in: mapa<texto> = {}
+    ok_in["accion"] = "correo_entrante"
+    ok_in["remitente"] = "Sistema <noreply@empresa.com>"
+    ok_in["reply_to"] = "soporte@empresa.com"
+    ok_in["asunto"] = "Ticket #42"
+    ok_in["cuerpo_plano"] = "Hemos recibido tu consulta."
+    ok_in["tiene_html"] = "false"
+    ok_in["auth_results"] = "mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass"
+    ok_in["ref_id"] = "<t-42@empresa.com>"
+
+    sea ok_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(ok_in)))
+    afirmar_igual(ok_res["auth_estado"], "verificado")
+    afirmar_igual(ok_res["reply_to"], "soporte@empresa.com")
+    afirmar(contiene_texto(ok_res["telegram_html"], "Remitente verificado"), "debe mostrar insignia verde")
+    afirmar(contiene_texto(ok_res["telegram_html"], "Responder a:"), "debe mostrar reply_to distinto")
+
+    sea fake_in: mapa<texto> = {}
+    fake_in["accion"] = "correo_entrante"
+    fake_in["remitente"] = "Banco <falso@banco.com>"
+    fake_in["asunto"] = "Alerta urgente"
+    fake_in["cuerpo_plano"] = "Actualiza tu cuenta."
+    fake_in["tiene_html"] = "false"
+    fake_in["auth_results"] = "mx.cloudflare.net; spf=fail; dkim=fail; dmarc=fail"
+    fake_in["ref_id"] = "<spoof@banco.com>"
+
+    sea fake_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(fake_in)))
+    afirmar_igual(fake_res["auth_estado"], "alerta")
+    afirmar(contiene_texto(fake_res["telegram_html"], "Posible spoofing"), "debe alertar spoofing")
+}
+
 funcion prueba_comando_enviar_valido_e_invalido() {
     sea ok_in: mapa<texto> = {}
     ok_in["accion"] = "comando_enviar"
@@ -387,6 +744,12 @@ funcion prueba_comando_enviar_valido_e_invalido() {
     mal_in["texto"] = "/enviar sin_barra_vertical"
     sea mal_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(mal_in)))
     afirmar_igual(mal_res["ok"], "false")
+
+    sea mal_mail: mapa<texto> = {}
+    mal_mail["accion"] = "comando_enviar"
+    mal_mail["texto"] = "/enviar @dominio.com Asunto | Cuerpo"
+    sea mal_mail_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(mal_mail)))
+    afirmar_igual(mal_mail_res["ok"], "false")
 }
 
 funcion prueba_respuesta_no_duplica_re() {

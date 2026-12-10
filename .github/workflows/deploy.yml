@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  LUX_VERSION: v4.4.1
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -15,9 +18,9 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Descargar Lux v3.2.0
+      - name: Descargar Lux ${{ env.LUX_VERSION }}
         run: |
-          curl -fsSL "https://github.com/carc3lt1/lux-carc/releases/download/v3.2.0/lux-linux-x86_64" -o ./lux
+          curl -fsSL "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64" -o ./lux
           chmod +x ./lux
           ./lux --version
 

@@ -1,5 +1,6 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
+const MAX_OUTBOUND_ATT_BYTES = 10 * 1024 * 1024;
 
 // Divide texto UTF-8 en líneas <= maxBytes sin partir caracteres multi-byte
 function dividirEnBloquesUtf8(texto, maxBytes = 800) {
@@ -92,6 +93,19 @@ function compararSecretoSeguro(recibido, esperado) {
   return diff === 0;
 }
 
+function crearDecodificadorCharset(charset) {
+  const cs = (charset || "utf-8").toLowerCase().trim();
+  const nombre =
+    cs === "iso-8859-1" || cs === "latin1" || cs === "windows-1252" || cs === "cp1252"
+      ? "windows-1252"
+      : "utf-8";
+  try {
+    return new TextDecoder(nombre);
+  } catch {
+    return new TextDecoder("utf-8");
+  }
+}
+
 // Decodifica cabeceras RFC 2047 (=?UTF-8?B?...?= y =?UTF-8?Q?...?=)
 export function decodificarRfc2047(texto) {
   if (!texto) return "";
@@ -117,9 +131,7 @@ export function decodificarRfc2047(texto) {
           }
           bytes = new Uint8Array(arr);
         }
-        const cs = charset.toLowerCase();
-        const dec = new TextDecoder(cs === "iso-8859-1" || cs === "latin1" ? "iso-8859-1" : "utf-8");
-        return dec.decode(bytes);
+        return crearDecodificadorCharset(charset).decode(bytes);
       } catch {
         return match;
       }
@@ -129,10 +141,9 @@ export function decodificarRfc2047(texto) {
 
 function decodificarCuerpoTexto(rawBody, headersNorm) {
   const csMatch = headersNorm.match(/charset\s*=\s*"?([^";\s]+)"?/i);
-  const cs = csMatch ? csMatch[1].toLowerCase() : "utf-8";
-  const dec = new TextDecoder(cs === "iso-8859-1" || cs === "latin1" ? "iso-8859-1" : "utf-8");
+  const dec = crearDecodificadorCharset(csMatch ? csMatch[1] : "utf-8");
 
-  if (headersNorm.includes("content-transfer-encoding: base64")) {
+  if (/content-transfer-encoding:\s*base64/i.test(headersNorm)) {
     try {
       const b64 = rawBody.replace(/[^A-Za-z0-9+/=]/g, "");
       const bin = atob(b64);
@@ -143,7 +154,7 @@ function decodificarCuerpoTexto(rawBody, headersNorm) {
     }
   }
 
-  if (headersNorm.includes("content-transfer-encoding: quoted-printable")) {
+  if (/content-transfer-encoding:\s*quoted-printable/i.test(headersNorm)) {
     const unido = rawBody.replace(/=\r?\n/g, "");
     const arr = [];
     for (let i = 0; i < unido.length; i++) {
@@ -177,6 +188,23 @@ function extraerBoundary(headersUnfolded) {
   return m ? (m[1] || m[2]).trim() : null;
 }
 
+function dividirPorBoundary(body, boundary) {
+  const esc = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|\\r?\\n)--${esc}(--)?[ \\t]*(?:\\r?\\n|$)`, "g");
+  const partes = [];
+  let inicioParte = null;
+  let m;
+
+  while ((m = re.exec(body)) !== null) {
+    if (inicioParte !== null) {
+      partes.push(body.slice(inicioParte, m.index));
+    }
+    if (m[1] === "--") break;
+    inicioParte = re.lastIndex;
+  }
+  return partes;
+}
+
 function bytesABase64(bytes) {
   let bin = "";
   const paso = 0x8000;
@@ -184,6 +212,14 @@ function bytesABase64(bytes) {
     bin += String.fromCharCode(...bytes.subarray(i, i + paso));
   }
   return btoa(bin);
+}
+
+function prepararHtmlParaLux(html) {
+  if (!html) return "";
+  const sinRuido = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(style|script|head)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+  return sinRuido.slice(0, 16000);
 }
 
 // Parser MIME recursivo que respeta boundary= real en todos los niveles
@@ -201,12 +237,8 @@ export function parsearMime(rawText, fallbackContentType = "") {
 
     const boundary = extraerBoundary(unfolded) || extraerBoundary(ctRespaldo);
     if (ctHeader.includes("multipart/") && boundary) {
-      const delimitador = `--${boundary}`;
-      const partes = body.split(delimitador);
-      // Ignora preámbulo (índice 0) y epílogo (después de --boundary--)
-      for (let i = 1; i < partes.length; i++) {
-        const p = partes[i];
-        if (p.startsWith("--")) break;
+      const partes = dividirPorBoundary(body, boundary);
+      for (const p of partes) {
         const limpia = p.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
         if (limpia.length > 0) recorrer(limpia, "", profundidad + 1);
       }
@@ -214,7 +246,7 @@ export function parsearMime(rawText, fallbackContentType = "") {
     }
 
     const esAdjunto =
-      headersLower.includes("content-disposition: attachment") ||
+      /content-disposition:\s*attachment/i.test(headersLower) ||
       ((headersLower.includes("filename=") || headersLower.includes("filename*=") || headersLower.includes("name=")) &&
         !ctHeader.includes("content-type: text/plain") &&
         !ctHeader.includes("content-type: text/html") &&
@@ -241,7 +273,7 @@ export function parsearMime(rawText, fallbackContentType = "") {
       let fileBytes = null;
       let b64Raw = null;
 
-      if (headersLower.includes("content-transfer-encoding: base64")) {
+      if (/content-transfer-encoding:\s*base64/i.test(headersLower)) {
         try {
           b64Raw = body.replace(/[^A-Za-z0-9+/=]/g, "");
           if (b64Raw.length > 0 && b64Raw.length < 27_000_000) {
@@ -290,6 +322,140 @@ function extraerCorreoPuro(textoRemitente, respaldo = "") {
   return directo ? directo[1].trim() : respaldo;
 }
 
+function extraerMetaRespuesta(replyMsg) {
+  if (!replyMsg) return null;
+
+  // 1) Prompt Force Reply con ancla segura (soporta asuntos con [corchetes])
+  const anchored = replyMsg.match(/^\[([^\]]+)\]\[([\s\S]*)\]\[([^\]]*)\]\s*Escribe tu respuesta abajo:/);
+  if (anchored) {
+    return { toEmail: anchored[1].trim(), subject: anchored[2].trim(), msgId: anchored[3].trim() };
+  }
+  const legacy = replyMsg.match(/^\[([^\]]+)\]\[([\s\S]*)\]\[([^\]]*)\]/);
+  if (legacy) {
+    return { toEmail: legacy[1].trim(), subject: legacy[2].trim(), msgId: legacy[3].trim() };
+  }
+
+  // 2) Swipe-reply directo sobre una tarjeta de correo entrante
+  const replyToMatch = replyMsg.match(/^Responder a:\s*(.+)$/m);
+  const fromMatch = replyMsg.match(/^De:\s*(.+)$/m);
+  const subjectMatch = replyMsg.match(/^Asunto:\s*(.+)$/m);
+  if ((replyToMatch || fromMatch) && subjectMatch) {
+    const refMatch = replyMsg.match(/^Ref:\s*(.+)$/m);
+    const toEmail = extraerCorreoPuro(replyToMatch ? replyToMatch[1] : fromMatch[1]);
+    if (toEmail) {
+      return {
+        toEmail,
+        subject: subjectMatch[1].trim(),
+        msgId: refMatch ? refMatch[1].trim() : "",
+      };
+    }
+  }
+  return null;
+}
+
+async function enviarMensajeTelegram(botToken, payload) {
+  const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (resp && resp.ok === false && payload.parse_mode) {
+    const plano = String(payload.text || "").replace(/<[^>]+>/g, "").slice(0, 3900);
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: payload.chat_id,
+        text: plano,
+        ...(payload.reply_to_message_id ? { reply_to_message_id: payload.reply_to_message_id } : {}),
+      }),
+    });
+  }
+  return resp;
+}
+
+async function enviarBrevo(apiKey, payload) {
+  if (!apiKey) {
+    return { ok: false, status: 0, detail: "BREVO_API_KEY no configurada" };
+  }
+  const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "api-key": apiKey,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (resp.ok) {
+    return { ok: true, status: resp.status || 200, detail: "" };
+  }
+  let detail = "";
+  try {
+    const errText = await resp.text();
+    try {
+      const parsed = JSON.parse(errText);
+      detail = parsed.message || parsed.code || errText;
+    } catch {
+      detail = errText;
+    }
+  } catch {
+    detail = "";
+  }
+  return { ok: false, status: resp.status || 500, detail: String(detail || "").slice(0, 180) };
+}
+
+async function descargarAdjuntoTelegram(botToken, msg) {
+  let fileId = null;
+  let filename = "adjunto";
+  let fileSize = 0;
+
+  if (msg.document && msg.document.file_id) {
+    fileId = msg.document.file_id;
+    filename = msg.document.file_name || "adjunto";
+    fileSize = msg.document.file_size || 0;
+  } else if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    const foto = msg.photo[msg.photo.length - 1];
+    fileId = foto.file_id;
+    filename = "foto_telegram.jpg";
+    fileSize = foto.file_size || 0;
+  }
+
+  if (!fileId) return null;
+  if (fileSize > MAX_OUTBOUND_ATT_BYTES) {
+    return { error: "⚠️ El archivo adjunto supera el límite de 10 MB." };
+  }
+
+  try {
+    const infoRes = await fetch(`https://api.telegram.org/bot${botToken}/getFile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_id: fileId }),
+    });
+    if (!infoRes.ok) {
+      return { error: "⚠️ No se pudo consultar el adjunto en Telegram." };
+    }
+    const infoJson = await infoRes.json();
+    const filePath = infoJson?.result?.file_path;
+    if (!filePath) {
+      return { error: "⚠️ Telegram no devolvió la ruta del archivo adjunto." };
+    }
+
+    const dlRes = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`);
+    if (!dlRes.ok) {
+      return { error: "⚠️ No se pudo descargar el adjunto desde Telegram." };
+    }
+    const bytes = new Uint8Array(await dlRes.arrayBuffer());
+    if (bytes.length === 0) return null;
+    if (bytes.length > MAX_OUTBOUND_ATT_BYTES) {
+      return { error: "⚠️ El archivo adjunto supera el límite de 10 MB." };
+    }
+    return { name: filename, content: bytesABase64(bytes) };
+  } catch {
+    return { error: "⚠️ Error descargando el adjunto desde Telegram." };
+  }
+}
+
 export function crearWorker(wasmModule) {
   return {
     // =====================================================================
@@ -302,42 +468,49 @@ export function crearWorker(wasmModule) {
       const senderEmail = env.SENDER_EMAIL || "noreply@example.com";
 
       const headerFrom = decodificarRfc2047(message.headers.get("from") || message.from || "Desconocido");
+      const headerReplyTo = decodificarRfc2047(message.headers.get("reply-to") || "");
       const headerSubject = decodificarRfc2047(message.headers.get("subject") || "Sin Asunto");
       const messageId = message.headers.get("Message-ID") || message.headers.get("message-id") || "";
-      const pureEmail = extraerCorreoPuro(headerFrom, message.from || "");
+      const authResults = message.headers.get("authentication-results") || "";
+      const pureEmail = extraerCorreoPuro(headerReplyTo || headerFrom, message.from || "");
 
       const rawText = await new Response(message.raw).text();
       const mime = parsearMime(rawText, message.headers.get("content-type") || "");
 
-      // Limitamos el cuerpo plano enviado al motor WASM (sobrado para resumen + OTP)
       const cuerpoParaLux = (mime.plainBody || "").slice(0, 8000);
+      const htmlParaLux =
+        !cuerpoParaLux.trim() && mime.htmlBody ? prepararHtmlParaLux(mime.htmlBody) : "";
 
       const resLux = invocarLux(wasmModule, {
         accion: "correo_entrante",
         remitente: headerFrom,
+        reply_to: headerReplyTo,
         asunto: headerSubject,
         cuerpo_plano: cuerpoParaLux,
+        cuerpo_html: htmlParaLux,
         tiene_html: mime.htmlBody ? "true" : "false",
+        auth_results: authResults,
         ref_id: messageId,
       });
 
-      const keyboard = {
-        inline_keyboard: [[
-          { text: "✍️ Responder", callback_data: "reply" },
-          { text: "🗑️ Ignorar", callback_data: "ignore" },
-        ]],
-      };
+      const filasBotones = [];
+      if (resLux.otp && resLux.otp.length > 0) {
+        filasBotones.push([
+          { text: `📋 Copiar código ${resLux.otp}`, copy_text: { text: resLux.otp } },
+        ]);
+      }
+      filasBotones.push([
+        { text: "✍️ Responder", callback_data: "reply" },
+        { text: "🗑️ Ignorar", callback_data: "ignore" },
+      ]);
+      const keyboard = { inline_keyboard: filasBotones };
 
       try {
-        await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: resLux.telegram_html,
-            parse_mode: "HTML",
-            reply_markup: keyboard,
-          }),
+        await enviarMensajeTelegram(botToken, {
+          chat_id: chatId,
+          text: resLux.telegram_html,
+          parse_mode: "HTML",
+          reply_markup: keyboard,
         });
 
         if (resLux.enviar_html === "true" && mime.htmlBody) {
@@ -388,15 +561,7 @@ export function crearWorker(wasmModule) {
                 .map((a) => ({ name: a.filename, content: a.base64 }));
             }
 
-            const brevoFallback = await fetch("https://api.brevo.com/v3/smtp/email", {
-              method: "POST",
-              headers: {
-                accept: "application/json",
-                "api-key": env.BREVO_API_KEY,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify(fallbackPayload),
-            });
+            const brevoFallback = await enviarBrevo(env.BREVO_API_KEY, fallbackPayload);
             fallbackOk = brevoFallback.ok;
           } catch {
             fallbackOk = false;
@@ -407,14 +572,10 @@ export function crearWorker(wasmModule) {
           ? `🔄 <b>Reenvío DMARC Recuperado</b>\nCloudflare bloqueó el reenvío nativo de <code>${resLux.safe_from}</code>, pero se entregó exitosamente una copia de respaldo a <code>${backupEmail}</code> vía Brevo SMTP.`
           : `⚠️ <b>Error Crítico de Reenvío</b>\nNo se pudo entregar la copia a <code>${backupEmail}</code> ni por Cloudflare ni por el fallback de Brevo.`;
 
-        await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: statusNotice,
-            parse_mode: "HTML",
-          }),
+        await enviarMensajeTelegram(botToken, {
+          chat_id: chatId,
+          text: statusNotice,
+          parse_mode: "HTML",
         });
       }
     },
@@ -461,15 +622,16 @@ export function crearWorker(wasmModule) {
             });
           } else if (data === "reply" || data.startsWith("reply|")) {
             const originalText = cb.message.text || "";
+            const replyToMatch = originalText.match(/^Responder a:\s*(.+)$/m);
             const fromMatch = originalText.match(/^De:\s*(.+)$/m);
             const targetEmail = data.startsWith("reply|")
               ? data.slice(6).trim()
-              : extraerCorreoPuro(fromMatch ? fromMatch[1] : "");
+              : extraerCorreoPuro(replyToMatch ? replyToMatch[1] : fromMatch ? fromMatch[1] : "");
 
             const subjectMatch = originalText.match(/^Asunto:\s*(.+)$/m);
             const originalSubject = subjectMatch ? subjectMatch[1].trim() : "Sin Asunto";
             const refMatch = originalText.match(/^Ref:\s*(.+)$/m);
-            const originalMessageId = refMatch ? refMatch[1].trim() : "";
+            const originalMessageId = refMatch ? refMatch[1].trim().replace(/[\[\]]/g, "") : "";
 
             const resLux = invocarLux(wasmModule, {
               accion: "formatear_respuesta",
@@ -477,14 +639,10 @@ export function crearWorker(wasmModule) {
               texto: "",
             });
 
-            await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                chat_id: cbChatId,
-                text: `[${targetEmail}][${resLux.asunto_respuesta}][${originalMessageId}] Escribe tu respuesta abajo:`,
-                reply_markup: { force_reply: true, selective: true },
-              }),
+            await enviarMensajeTelegram(botToken, {
+              chat_id: cbChatId,
+              text: `[${targetEmail}][${resLux.asunto_respuesta}][${originalMessageId}] Escribe tu respuesta abajo:`,
+              reply_markup: { force_reply: true, selective: true },
             });
           }
 
@@ -496,64 +654,68 @@ export function crearWorker(wasmModule) {
           return new Response("OK", { status: 200 });
         }
 
-        // 2. INTERCEPTOR DE TEXTO (Force Reply y Comandos)
-        if (payload.message && payload.message.text) {
-          const reqChatId = String(payload.message.chat.id);
-          const text = payload.message.text;
+        // 2. INTERCEPTOR DE MENSAJES (Texto, Force Reply, Swipe-Reply y Adjuntos)
+        if (payload.message) {
+          const msg = payload.message;
+          const reqChatId = String(msg.chat.id);
+          const text = msg.text || msg.caption || "";
+          const tieneAdjunto = Boolean(msg.document || (Array.isArray(msg.photo) && msg.photo.length > 0));
 
           if (reqChatId !== chatId) return new Response("No autorizado", { status: 403 });
+          if (!text && !tieneAdjunto) return new Response("OK", { status: 200 });
 
-          // 2.1 Respuesta Nativa (Force Reply)
-          if (payload.message.reply_to_message) {
-            const replyMsg = payload.message.reply_to_message.text || "";
-            const metaMatch = replyMsg.match(/^\[(.*?)\]\[(.*?)\]\[(.*?)\]/);
-            if (metaMatch) {
-              const toEmail = metaMatch[1];
-              const subject = metaMatch[2];
-              const msgId = metaMatch[3];
+          // 2.1 Respuesta Nativa (Force Reply o Swipe-Reply directo sobre tarjeta)
+          if (msg.reply_to_message) {
+            const replyMsg = msg.reply_to_message.text || "";
+            const meta = extraerMetaRespuesta(replyMsg);
+            if (meta) {
+              let adjunto = null;
+              if (tieneAdjunto) {
+                adjunto = await descargarAdjuntoTelegram(botToken, msg);
+                if (adjunto?.error) {
+                  await enviarMensajeTelegram(botToken, {
+                    chat_id: chatId,
+                    text: adjunto.error,
+                    reply_to_message_id: msg.message_id,
+                  });
+                  return new Response("OK", { status: 200 });
+                }
+              }
 
+              const cuerpoTexto = text.trim() || (adjunto ? `Adjunto enviado: ${adjunto.name}` : "");
               const resLux = invocarLux(wasmModule, {
                 accion: "formatear_respuesta",
-                asunto: subject,
-                texto: text,
+                asunto: meta.subject,
+                texto: cuerpoTexto,
               });
 
               const brevoPayload = {
                 sender: { name: env.SENDER_NAME || "lux-mail", email: senderEmail },
-                to: [{ email: toEmail }],
+                to: [{ email: meta.toEmail }],
                 subject: resLux.asunto_respuesta,
                 htmlContent: resLux.html_cuerpo,
               };
 
-              if (msgId && msgId.length > 0) {
+              if (meta.msgId && meta.msgId.length > 0) {
                 brevoPayload.headers = {
-                  "In-Reply-To": msgId,
-                  References: msgId,
+                  "In-Reply-To": meta.msgId,
+                  References: meta.msgId,
                 };
               }
+              if (adjunto) {
+                brevoPayload.attachment = [{ name: adjunto.name, content: adjunto.content }];
+              }
 
-              const brevoReq = await fetch("https://api.brevo.com/v3/smtp/email", {
-                method: "POST",
-                headers: {
-                  accept: "application/json",
-                  "api-key": env.BREVO_API_KEY,
-                  "content-type": "application/json",
-                },
-                body: JSON.stringify(brevoPayload),
-              });
+              const brevoRes = await enviarBrevo(env.BREVO_API_KEY, brevoPayload);
+              const sufijoAdj = adjunto ? ` (con adjunto ${adjunto.name})` : "";
+              const replyFeedback = brevoRes.ok
+                ? `✅ Respuesta enlazada al hilo de ${meta.toEmail}${sufijoAdj}`
+                : `❌ Error en API de Brevo (HTTP ${brevoRes.status})${brevoRes.detail ? `: ${brevoRes.detail}` : ". Verifica tu BREVO_API_KEY."}`;
 
-              const replyFeedback = brevoReq.ok
-                ? `✅ Respuesta enlazada al hilo de ${toEmail}`
-                : "❌ Error en API de Brevo. Verifica tu BREVO_API_KEY.";
-
-              await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  chat_id: chatId,
-                  text: replyFeedback,
-                  reply_to_message_id: payload.message.message_id,
-                }),
+              await enviarMensajeTelegram(botToken, {
+                chat_id: chatId,
+                text: replyFeedback,
+                reply_to_message_id: msg.message_id,
               });
               return new Response("OK", { status: 200 });
             }
@@ -561,19 +723,15 @@ export function crearWorker(wasmModule) {
 
           // 2.2 Comando /ayuda
           if (text.trim() === "/ayuda" || text.trim() === "/start") {
-            await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                chat_id: chatId,
-                text: "⚡ <b>lux-mail activo</b> (Motor Lux v3.2.0 WASM)\n\n• <b>Enviar correo:</b> <code>/enviar destino@dominio.com Asunto | Mensaje</code>\n• <b>Responder hilo:</b> pulsa ✍️ <i>Responder</i> en cualquier correo entrante.",
-                parse_mode: "HTML",
-              }),
+            await enviarMensajeTelegram(botToken, {
+              chat_id: chatId,
+              text: "⚡ <b>lux-mail activo</b> (Motor Lux WASM)\n\n• <b>Enviar correo:</b> <code>/enviar destino@dominio.com Asunto | Mensaje</code> (acepta archivo/foto con caption)\n• <b>Responder hilo:</b> desliza (<i>reply</i>) sobre el correo o pulsa ✍️ <i>Responder</i>.",
+              parse_mode: "HTML",
             });
             return new Response("OK", { status: 200 });
           }
 
-          // 2.3 Comando /enviar
+          // 2.3 Comando /enviar (texto o caption con adjunto)
           if (text.startsWith("/enviar")) {
             const resLux = invocarLux(wasmModule, {
               accion: "comando_enviar",
@@ -581,41 +739,46 @@ export function crearWorker(wasmModule) {
             });
 
             if (resLux.ok !== "true") {
-              await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  chat_id: chatId,
-                  text: resLux.error,
-                  parse_mode: "HTML",
-                }),
+              await enviarMensajeTelegram(botToken, {
+                chat_id: chatId,
+                text: resLux.error,
+                parse_mode: "HTML",
               });
               return new Response("OK", { status: 200 });
             }
 
-            const brevoReq = await fetch("https://api.brevo.com/v3/smtp/email", {
-              method: "POST",
-              headers: {
-                accept: "application/json",
-                "api-key": env.BREVO_API_KEY,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify({
-                sender: { name: env.PANEL_SENDER_NAME || "lux-mail Panel", email: senderEmail },
-                to: [{ email: resLux.para }],
-                subject: resLux.asunto,
-                htmlContent: resLux.html_cuerpo,
-              }),
-            });
+            let adjunto = null;
+            if (tieneAdjunto) {
+              adjunto = await descargarAdjuntoTelegram(botToken, msg);
+              if (adjunto?.error) {
+                await enviarMensajeTelegram(botToken, {
+                  chat_id: chatId,
+                  text: adjunto.error,
+                  reply_to_message_id: msg.message_id,
+                });
+                return new Response("OK", { status: 200 });
+              }
+            }
 
-            const replyMessage = brevoReq.ok
-              ? `✅ Correo nuevo enviado a ${resLux.para}`
-              : "❌ Error en API de Brevo.";
+            const brevoPayload = {
+              sender: { name: env.PANEL_SENDER_NAME || "lux-mail Panel", email: senderEmail },
+              to: [{ email: resLux.para }],
+              subject: resLux.asunto,
+              htmlContent: resLux.html_cuerpo,
+            };
+            if (adjunto) {
+              brevoPayload.attachment = [{ name: adjunto.name, content: adjunto.content }];
+            }
 
-            await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ chat_id: chatId, text: replyMessage }),
+            const brevoRes = await enviarBrevo(env.BREVO_API_KEY, brevoPayload);
+            const sufijoAdj = adjunto ? ` (con adjunto ${adjunto.name})` : "";
+            const replyMessage = brevoRes.ok
+              ? `✅ Correo nuevo enviado a ${resLux.para}${sufijoAdj}`
+              : `❌ Error en API de Brevo (HTTP ${brevoRes.status})${brevoRes.detail ? `: ${brevoRes.detail}` : "."}`;
+
+            await enviarMensajeTelegram(botToken, {
+              chat_id: chatId,
+              text: replyMessage,
             });
           }
         }
