@@ -4,9 +4,9 @@ Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[
 
 ## Características
 - **Motor puro en Lux (`src/motor.lux`, 0 imports):** extractor HTML con descarte de `<style>`/`<script>`/comentarios y entidades, recorte de hilos citados, detección OTP/2FA endurecida (ignora URLs/precios/fechas, soporta `482-915` y correos solo-HTML), verificación `SPF/DKIM/DMARC`, soporte `Reply-To` y parser de `/enviar`.
-- **Puente WASI + Edge (`src/edge.lux`, `src/bridge.js`):** lectura multi-bloque UTF-8 sin límite de 1024 bytes, parser MIME recursivo con soporte `windows-1252`, botón OTP de 1 toque (`copy_text`), *swipe-reply* directo con preservación de hilos (`In-Reply-To`/`References`), adjuntos entrantes y salientes, firma de webhook (`X-Telegram-Bot-Api-Secret-Token`) y respaldo DMARC automático vía Brevo.
+- **Puente WASI + Edge endurecido (`src/edge.lux`, `src/bridge.js`):** lectura multi-bloque UTF-8, validación de descriptores/límites de memoria WASI, parser MIME recursivo con límites globales (`64` partes, `10` adjuntos, `15 MB` acumulados) y sanitización de nombres, botón OTP de 1 toque (`copy_text`), *swipe-reply* directo con preservación de hilos (`In-Reply-To`/`References`), adjuntos entrantes/salientes, webhook *fail-closed* con firma (`X-Telegram-Bot-Api-Secret-Token`), límite de payload (`128 KB`), validación de usuario (`from.id`) y origen bot en respuestas, y respaldo DMARC automático vía Brevo.
 - **Integridad y manifiesto (`lux.toml`, `lux.sello`):** compilación declarativa con permisos mínimos (`consola,teclado`), sello criptográfico Ed25519 verificado contra clave pública anclada y auditoría estricta de imports WASI (`fd_write`, `fd_read`).
-- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA (`checkout@v7.0.1`, `setup-node@v7.2.0`), descarga de Lux `v4.5.0` validada por SHA-256, firma Ed25519 obligatoria (sin fallback efímero), pruebas unitarias en Lux + suite E2E en Node, auditoría WASI previa al despliegue y publicación en Cloudflare Workers con Wrangler fijado.
+- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA con `timeout-minutes: 10`, descarga de Lux `v4.5.0` validada por SHA-256, clave Ed25519 aislada con borrado automático, 8 pruebas unitarias en Lux + 11 pruebas E2E en Node, auditoría WASI, atestación oficial **SLSA v1** vía Sigstore (`actions/attest-build-provenance`) y despliegue reproducible en Cloudflare Workers con Wrangler bloqueado en `package-lock.json`.
 
 ## Despliegue rápido (Fork)
 
@@ -34,13 +34,18 @@ Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[
 
 3. Ejecuta el workflow **Deploy lux-mail** desde la pestaña *Actions*.
 4. En **Cloudflare → Workers → `lux-mail` → Settings → Variables and Secrets**, configura:
-   - `TELEGRAM_BOT_TOKEN`
-   - `TELEGRAM_CHAT_ID`
-   - `TELEGRAM_WEBHOOK_SECRET` (cadena aleatoria)
-   - `BREVO_API_KEY`
-   - `SENDER_EMAIL` (tu correo verificado en Brevo)
-   - `BACKUP_EMAIL` *(opcional, reenvío de respaldo)*
-   - `SENDER_NAME`, `PANEL_SENDER_NAME`, `BACKUP_SENDER_NAME` *(opcionales)*
+   - **Obligatorios (Secretos):**
+     - `TELEGRAM_BOT_TOKEN`
+     - `TELEGRAM_CHAT_ID` (ID de tu chat privado o grupo)
+     - `TELEGRAM_WEBHOOK_SECRET` (cadena aleatoria; obligatorio en modo *fail-closed*)
+     - `BREVO_API_KEY`
+     - `SENDER_EMAIL` (tu correo verificado en Brevo)
+   - **Opcionales (pueden ser variables de Texto):**
+     - `TELEGRAM_ALLOWED_USER_IDS` *(obligatorio si `TELEGRAM_CHAT_ID` es un grupo; lista de IDs numéricos separados por coma, ej. `123456789,987654321`)*
+     - `SENDER_NAME` *(nombre visible al responder hilos desde Telegram; por defecto `lux-mail`)*
+     - `PANEL_SENDER_NAME` *(nombre visible al enviar correos nuevos con `/enviar`; por defecto `lux-mail Panel`)*
+     - `BACKUP_EMAIL` *(correo destino para reenvío de respaldo)*
+     - `BACKUP_SENDER_NAME` *(nombre visible en respaldos DMARC vía Brevo)*
 5. Registra el webhook firmado en Telegram:
 
 ~~~bash
@@ -54,7 +59,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
 ## Desarrollo y pruebas locales
 
 ~~~bash
-# Compilar con lux.toml y correr pruebas Lux + Node
+# Compilar con lux.toml y correr pruebas Lux (8) + Node E2E (11)
 npm run check
 
 # Compilar con sello Ed25519 y auditar el binario resultante
