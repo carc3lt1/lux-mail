@@ -10,10 +10,7 @@ permissions:
 
 env:
   LUX_VERSION: v4.5.0
-  # Reemplaza por el SHA-256 oficial del binario lux-linux-x86_64 para v4.5.0
-  LUX_SHA256: "<SHA256_OFICIAL_LUX_LINUX_X86_64>"
-  # Opcional: clave pública confiable en formato @hex o ruta de archivo en el repo/runner
-  # LUX_TRUSTED_PUBKEY: "@<CLAVE_PUBLICA_HEX>"
+  LUX_SHA256: "295067bbf8ed20b7812f2eed14280fba6a0b4ddb0d4bc33375f4c0fb7ef4b9f5"
 
 concurrency:
   group: lux-mail-production
@@ -26,12 +23,10 @@ jobs:
 
     steps:
       - name: Checkout
-        # Reemplaza por el SHA completo verificado de actions/checkout
-        uses: actions/checkout@<SHA_COMPLETO_CHECKOUT>
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Preparar Node.js
-        # Reemplaza por el SHA completo verificado de actions/setup-node
-        uses: actions/setup-node@<SHA_COMPLETO_SETUP_NODE>
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -45,6 +40,17 @@ jobs:
           chmod +x ./lux
           ./lux --version
 
+      - name: Preparar clave de firma Ed25519 (si existe secret)
+        env:
+          LUX_CLAVE_FIRMA_B64: ${{ secrets.LUX_CLAVE_FIRMA_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${LUX_CLAVE_FIRMA_B64:-}" ]; then
+            umask 077
+            printf '%s' "$LUX_CLAVE_FIRMA_B64" | base64 -d > "${{ runner.temp }}/lux-ci.key"
+            echo "LUX_CLAVE_FIRMA=${{ runner.temp }}/lux-ci.key" >> "$GITHUB_ENV"
+          fi
+
       - name: Compilar y firmar WASM
         env:
           LUX_FIRMAR: "1"
@@ -54,6 +60,8 @@ jobs:
           LUX=./lux ./build.sh
 
       - name: Verificar sello Ed25519
+        env:
+          LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
         run: |
           set -euo pipefail
           if [ -n "${LUX_TRUSTED_PUBKEY:-}" ]; then
@@ -61,6 +69,10 @@ jobs:
           else
             ./lux verificar dist/edge.wasm
           fi
+
+      - name: Limpiar clave temporal
+        if: always()
+        run: rm -f "${{ runner.temp }}/lux-ci.key"
 
       - name: Pruebas del Worker
         run: node test/worker.test.mjs
@@ -72,6 +84,7 @@ jobs:
           printf '%s\n' "$AUDITORIA"
           printf '%s\n' "$AUDITORIA" | grep -q "Sello criptográfico Ed25519 (lux.sello): VÁLIDO"
           printf '%s\n' "$AUDITORIA" | grep -q "Metadatos lux.permisos: consola,teclado"
+          printf '%s\n' "$AUDITORIA" | grep -q "Imports reales del SO (2):"
           printf '%s\n' "$AUDITORIA" | grep -q "wasi_snapshot_preview1.fd_write"
           printf '%s\n' "$AUDITORIA" | grep -q "wasi_snapshot_preview1.fd_read"
 
@@ -79,4 +92,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@<VERSION_EXACTA_WRANGLER> deploy
+        run: npx --yes wrangler@4.173.1 deploy
