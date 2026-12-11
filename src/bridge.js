@@ -588,15 +588,23 @@ export function crearWorker(wasmModule) {
         return new Response("Método no permitido", { status: 405 });
       }
 
-      if (env.TELEGRAM_WEBHOOK_SECRET) {
-        const tokenHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-        if (!compararSecretoSeguro(tokenHeader, env.TELEGRAM_WEBHOOK_SECRET)) {
-          return new Response("Firma de webhook inválida", { status: 401 });
-        }
+      const webhookSecret = typeof env.TELEGRAM_WEBHOOK_SECRET === "string"
+        ? env.TELEGRAM_WEBHOOK_SECRET
+        : "";
+      if (!webhookSecret.trim()) {
+        return new Response("TELEGRAM_WEBHOOK_SECRET no configurado", { status: 503 });
       }
 
-      const botToken = env.TELEGRAM_BOT_TOKEN;
-      const chatId = String(env.TELEGRAM_CHAT_ID);
+      const tokenHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+      if (!compararSecretoSeguro(tokenHeader, webhookSecret)) {
+        return new Response("Firma de webhook inválida", { status: 401 });
+      }
+
+      const botToken = typeof env.TELEGRAM_BOT_TOKEN === "string" ? env.TELEGRAM_BOT_TOKEN.trim() : "";
+      const chatId = env.TELEGRAM_CHAT_ID != null ? String(env.TELEGRAM_CHAT_ID).trim() : "";
+      if (!botToken || !chatId) {
+        return new Response("Configuración de Telegram incompleta", { status: 503 });
+      }
       const senderEmail = env.SENDER_EMAIL || "noreply@example.com";
 
       try {
@@ -657,7 +665,7 @@ export function crearWorker(wasmModule) {
         // 2. INTERCEPTOR DE MENSAJES (Texto, Force Reply, Swipe-Reply y Adjuntos)
         if (payload.message) {
           const msg = payload.message;
-          const reqChatId = String(msg.chat.id);
+          const reqChatId = String(msg.chat?.id ?? "");
           const text = msg.text || msg.caption || "";
           const tieneAdjunto = Boolean(msg.document || (Array.isArray(msg.photo) && msg.photo.length > 0));
 

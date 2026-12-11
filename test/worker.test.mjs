@@ -118,16 +118,39 @@ globalThis.fetch = async (url, init = {}) => {
   console.log("  [OK] 2. MIME anidado + botón OTP copy_text + adjunto escapado + fallback DMARC");
 }
 
-// Prueba 3: Webhook rechaza petición sin firma X-Telegram-Bot-Api-Secret-Token
+// Prueba 3: Webhook rechaza sin firma (401), opera fail-closed sin secretos (503) y bloquea chats no autorizados (403)
 {
   const reqSinFirma = new Request("https://lux-mail.workers.dev/", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message: { chat: { id: 999999 }, text: "/enviar a@b.com X | Y" } }),
   });
-  const resp = await worker.fetch(reqSinFirma, env, {});
-  assert.equal(resp.status, 401);
-  console.log("  [OK] 3. Webhook bloquea POST sin firma (401)");
+  const resp401 = await worker.fetch(reqSinFirma, env, {});
+  assert.equal(resp401.status, 401);
+
+  const respSinSecreto = await worker.fetch(reqSinFirma, { ...env, TELEGRAM_WEBHOOK_SECRET: "   " }, {});
+  assert.equal(respSinSecreto.status, 503);
+
+  const reqFirmado = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ message: { chat: { id: Number(env.TELEGRAM_CHAT_ID) + 1 }, text: "/enviar a@b.com X | Y" } }),
+  });
+  const respSinChatId = await worker.fetch(reqFirmado, { ...env, TELEGRAM_CHAT_ID: "" }, {});
+  assert.equal(respSinChatId.status, 503);
+
+  const respOtroChat = await worker.fetch(reqFirmado, env, {});
+  assert.equal(respOtroChat.status, 403);
+
+  const reqSinObjChat = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ message: { text: "/enviar a@b.com X | Y" } }),
+  });
+  const respSinObjChat = await worker.fetch(reqSinObjChat, env, {});
+  assert.equal(respSinObjChat.status, 403);
+
+  console.log("  [OK] 3. Webhook bloquea sin firma (401), fail-closed sin secretos (503) y chat ajeno/malformado (403)");
 }
 
 // Prueba 4: Botón reply con remitente >64 bytes + /enviar con HTML
