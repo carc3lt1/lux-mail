@@ -20,6 +20,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -102,6 +103,23 @@ jobs:
           printf '%s\n' "$AUDITORIA" | grep -q "Imports reales del SO (2):"
           printf '%s\n' "$AUDITORIA" | grep -q "wasi_snapshot_preview1.fd_write"
           printf '%s\n' "$AUDITORIA" | grep -q "wasi_snapshot_preview1.fd_read"
+
+      - name: Registrar procedencia del artefacto
+        env:
+          LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
+        run: |
+          set -euo pipefail
+          WASM_SHA256=$(sha256sum dist/edge.wasm | awk '{print $1}')
+          echo "commit=${GITHUB_SHA}"
+          echo "lux_version=${LUX_VERSION}"
+          echo "wasm_sha256=${WASM_SHA256}"
+          {
+            echo "### Procedencia de despliegue (\`lux-mail\`)"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **Compilador:** \`Lux ${LUX_VERSION}\`"
+            echo "- **SHA-256 \`dist/edge.wasm\`:** \`${WASM_SHA256}\`"
+            echo "- **Clave pública anclada:** \`${LUX_TRUSTED_PUBKEY}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Desplegar
         env:

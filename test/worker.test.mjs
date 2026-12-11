@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { crearWorker, invocarLux } from "../src/bridge.js";
+import { crearWorker, invocarLux, parsearMime } from "../src/bridge.js";
 
 const wasmBytes = fs.readFileSync(new URL("../dist/edge.wasm", import.meta.url));
 const wasmModule = new WebAssembly.Module(wasmBytes);
@@ -163,6 +163,7 @@ globalThis.fetch = async (url, init = {}) => {
     body: JSON.stringify({
       callback_query: {
         id: "cb_1",
+        from: { id: 999999 },
         data: "reply",
         message: {
           message_id: 42,
@@ -187,6 +188,7 @@ globalThis.fetch = async (url, init = {}) => {
     body: JSON.stringify({
       message: {
         message_id: 50,
+        from: { id: 999999 },
         chat: { id: 999999 },
         text: "/enviar cliente@test.com Factura | Monto <100> | Pagado\nGracias",
       },
@@ -211,9 +213,11 @@ globalThis.fetch = async (url, init = {}) => {
     body: JSON.stringify({
       message: {
         message_id: 60,
+        from: { id: 999999 },
         chat: { id: 999999 },
         text: "Recibido, reviso hoy mismo.",
         reply_to_message: {
+          from: { id: 1, is_bot: true },
           text: "[devops@github.com][Re: [GitHub] Alerta [Prod]][<gh-77@github.com>] Escribe tu respuesta abajo:",
         },
       },
@@ -238,9 +242,11 @@ globalThis.fetch = async (url, init = {}) => {
     body: JSON.stringify({
       message: {
         message_id: 70,
+        from: { id: 999999 },
         chat: { id: 999999 },
         text: "Adjunto confirmación.",
         reply_to_message: {
+          from: { id: 1, is_bot: true },
           text: "🚨 Nuevo Correo Entrante\n\nDe: Sistema <noreply@empresa.com>\nResponder a: soporte@empresa.com\nAsunto: [Ticket #9] Consulta\nSeguridad: ✅ Remitente verificado (SPF/DKIM/DMARC)\n\nMensaje:\nHola\n\nRef: <tk-9@empresa.com>",
         },
       },
@@ -311,6 +317,7 @@ globalThis.fetch = async (url, init = {}) => {
     body: JSON.stringify({
       message: {
         message_id: 80,
+        from: { id: 999999 },
         chat: { id: 999999 },
         caption: "/enviar cliente@test.com Contrato | Te envío el PDF firmado",
         document: { file_id: "DOC_123", file_name: "contrato.pdf", file_size: 9 },
@@ -339,6 +346,7 @@ globalThis.fetch = async (url, init = {}) => {
     body: JSON.stringify({
       message: {
         message_id: 81,
+        from: { id: 999999 },
         chat: { id: 999999 },
         text: "/enviar cliente@test.com Prueba | Hola",
       },
@@ -351,4 +359,115 @@ globalThis.fetch = async (url, init = {}) => {
   console.log("  [OK] 8. Adjunto saliente vía Telegram y reporte HTTP detallado de Brevo");
 }
 
-console.log("\nResultado Node E2E: 8/8 pruebas aprobadas contra dist/edge.wasm");
+// Prueba 9: Autorización por from.id (privado/grupo) + límite de payload webhook (413) y JSON inválido (400)
+{
+  llamadas = [];
+  mockResponder = null;
+
+  // Usuario ajeno en chat privado -> 403
+  const reqOtroUser = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      message: { message_id: 90, from: { id: 111111 }, chat: { id: 999999 }, text: "/ayuda" },
+    }),
+  });
+  assert.equal((await worker.fetch(reqOtroUser, env, {})).status, 403);
+
+  // Grupo sin TELEGRAM_ALLOWED_USER_IDS -> 403 (fail-closed)
+  const envGrupo = { ...env, TELEGRAM_CHAT_ID: "-100123456" };
+  const reqGrupo = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      message: { message_id: 91, from: { id: 777 }, chat: { id: -100123456 }, text: "/ayuda" },
+    }),
+  });
+  assert.equal((await worker.fetch(reqGrupo.clone(), envGrupo, {})).status, 403);
+
+  // Grupo con lista blanca: usuario no listado -> 403; usuario autorizado -> 200
+  const envGrupoPermitido = { ...envGrupo, TELEGRAM_ALLOWED_USER_IDS: "777,888" };
+  const reqGrupoAjeno = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      message: { message_id: 92, from: { id: 555 }, chat: { id: -100123456 }, text: "/ayuda" },
+    }),
+  });
+  assert.equal((await worker.fetch(reqGrupoAjeno, envGrupoPermitido, {})).status, 403);
+  assert.equal((await worker.fetch(reqGrupo, envGrupoPermitido, {})).status, 200);
+
+  // Payload >128 KB -> 413
+  const reqGigante = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ message: { chat: { id: 999999 }, from: { id: 999999 }, text: "A".repeat(140 * 1024) } }),
+  });
+  assert.equal((await worker.fetch(reqGigante, env, {})).status, 413);
+
+  // JSON malformado -> 400
+  const reqMalJson = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: "{no_es_json",
+  });
+  assert.equal((await worker.fetch(reqMalJson, env, {})).status, 400);
+  console.log("  [OK] 9. Autorización por from.id (privado/grupo), límite webhook (413) y JSON inválido (400)");
+}
+
+// Prueba 10: Límites globales MIME (máximo 10 adjuntos) y sanitización de nombres peligrosos
+{
+  const partes = [
+    'Content-Type: multipart/mixed; boundary="LIMITE_BOUNDARY"',
+    "",
+    "--LIMITE_BOUNDARY",
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    "Correo de prueba con exceso de adjuntos",
+  ];
+  for (let i = 1; i <= 15; i++) {
+    const nombre = i === 1 ? "../../etc/passwd\r\nmal.txt" : `doc_${i}.txt`;
+    partes.push(
+      "--LIMITE_BOUNDARY",
+      `Content-Type: text/plain; name="${nombre}"`,
+      `Content-Disposition: attachment; filename="${nombre}"`,
+      "Content-Transfer-Encoding: base64",
+      "",
+      btoa(`contenido_${i}`)
+    );
+  }
+  partes.push("--LIMITE_BOUNDARY--");
+
+  const mime = parsearMime(partes.join("\r\n"), 'multipart/mixed; boundary="LIMITE_BOUNDARY"');
+  assert.equal(mime.attachments.length, 10);
+  assert.doesNotMatch(mime.attachments[0].filename, /\.\.|\/|\\|\r|\n/);
+  console.log("  [OK] 10. Parser MIME limita a 10 adjuntos y sanitiza nombres con path traversal");
+}
+
+// Prueba 11: Bloqueo de manipulación de respuestas a mensajes que no provienen del bot
+{
+  llamadas = [];
+  mockResponder = null;
+  const reqSpoofReply = new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      message: {
+        message_id: 95,
+        from: { id: 999999 },
+        chat: { id: 999999 },
+        text: "Confirmado",
+        reply_to_message: {
+          from: { id: 999999, is_bot: false },
+          text: "[atacante@evil.com][Re: Factura][<x@evil.com>] Escribe tu respuesta abajo:",
+        },
+      },
+    }),
+  });
+  const r = await worker.fetch(reqSpoofReply, env, {});
+  assert.equal(r.status, 200);
+  assert.equal(llamadas.length, 0);
+  console.log("  [OK] 11. Ignora respuestas sobre mensajes que no fueron enviados por el bot");
+}
+
+console.log("\nResultado Node E2E: 11/11 pruebas aprobadas contra dist/edge.wasm");

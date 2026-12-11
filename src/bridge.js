@@ -1,6 +1,13 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
 const MAX_OUTBOUND_ATT_BYTES = 10 * 1024 * 1024;
+const MAX_WASI_OUTPUT_BYTES = 1 * 1024 * 1024;
+const MAX_WEBHOOK_BYTES = 128 * 1024;
+const MAX_RAW_EMAIL_BYTES = 20 * 1024 * 1024;
+const MAX_MIME_PARTS = 64;
+const MAX_INBOUND_ATTACHMENTS = 10;
+const MAX_INBOUND_ATT_BYTES = 10 * 1024 * 1024;
+const MAX_INBOUND_TOTAL_ATT_BYTES = 15 * 1024 * 1024;
 
 // Divide texto UTF-8 en líneas <= maxBytes sin partir caracteres multi-byte
 function dividirEnBloquesUtf8(texto, maxBytes = 800) {
@@ -31,29 +38,48 @@ export function invocarLux(wasmModule, payloadObj) {
   let inputPos = 0;
 
   const chunksSalida = [];
+  let totalOutputBytes = 0;
   let memory;
 
   const instance = new WebAssembly.Instance(wasmModule, {
     wasi_snapshot_preview1: {
-      fd_write(_fd, iovs, iovsLen, nwritten) {
+      fd_write(fd, iovs, iovsLen, nwritten) {
+        if (fd !== 1 && fd !== 2) return 8; // WASI EBADF
+        const memLen = memory.buffer.byteLength;
+        if (iovs > memLen || iovsLen > 1024 || iovsLen * 8 > memLen - iovs || nwritten > memLen - 4) {
+          return 21; // WASI EFAULT
+        }
         const view = new DataView(memory.buffer);
         let written = 0;
         for (let i = 0; i < iovsLen; i++) {
           const ptr = view.getUint32(iovs + i * 8, true);
           const len = view.getUint32(iovs + i * 8 + 4, true);
-          chunksSalida.push(new Uint8Array(memory.buffer.slice(ptr, ptr + len)));
+          if (ptr > memLen || len > memLen - ptr) return 21;
+          if (fd === 1) {
+            totalOutputBytes += len;
+            if (totalOutputBytes > MAX_WASI_OUTPUT_BYTES) {
+              throw new Error("Salida WASI excede el límite permitido");
+            }
+            chunksSalida.push(new Uint8Array(memory.buffer.slice(ptr, ptr + len)));
+          }
           written += len;
         }
         view.setUint32(nwritten, written, true);
         return 0;
       },
-      fd_read(_fd, iovs, iovsLen, nread) {
+      fd_read(fd, iovs, iovsLen, nread) {
+        if (fd !== 0) return 8; // WASI EBADF
+        const memLen = memory.buffer.byteLength;
+        if (iovs > memLen || iovsLen > 1024 || iovsLen * 8 > memLen - iovs || nread > memLen - 4) {
+          return 21; // WASI EFAULT
+        }
         const view = new DataView(memory.buffer);
         const memBytes = new Uint8Array(memory.buffer);
         let total = 0;
         for (let i = 0; i < iovsLen && inputPos < inputBuf.length; i++) {
           const ptr = view.getUint32(iovs + i * 8, true);
           const len = view.getUint32(iovs + i * 8 + 4, true);
+          if (ptr > memLen || len > memLen - ptr) return 21;
           const n = Math.min(len, inputBuf.length - inputPos);
           memBytes.set(inputBuf.subarray(inputPos, inputPos + n), ptr);
           inputPos += n;
@@ -222,12 +248,114 @@ function prepararHtmlParaLux(html) {
   return sinRuido.slice(0, 16000);
 }
 
-// Parser MIME recursivo que respeta boundary= real en todos los niveles
+function sanitizarNombreArchivo(nombre, respaldo = "adjunto") {
+  const limpio = String(nombre || "")
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .replace(/[\\/]+/g, "_")
+    .replace(/\.\.+/g, ".")
+    .trim()
+    .slice(0, 120);
+  if (!limpio || limpio === "." || limpio === "..") return respaldo;
+  return limpio;
+}
+
+function sanitizarCabeceraLinea(valor, maxLen = 300) {
+  return String(valor || "")
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function esCorreoValido(correo) {
+  if (typeof correo !== "string") return false;
+  const limpio = correo.trim();
+  if (limpio.length < 5 || limpio.length > 254 || /[\r\n\s]/.test(limpio)) return false;
+  return /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(limpio);
+}
+
+function esUsuarioTelegramAutorizado(env, chatId, fromUser) {
+  const fromId = fromUser?.id != null ? String(fromUser.id).trim() : "";
+  if (!fromId) return false;
+
+  const listaRaw = typeof env.TELEGRAM_ALLOWED_USER_IDS === "string"
+    ? env.TELEGRAM_ALLOWED_USER_IDS.trim()
+    : "";
+  if (listaRaw) {
+    const permitidos = new Set(listaRaw.split(",").map((id) => id.trim()).filter(Boolean));
+    return permitidos.has(fromId);
+  }
+
+  // En grupos o supergrupos (chat_id negativo) es obligatorio definir TELEGRAM_ALLOWED_USER_IDS
+  if (chatId.startsWith("-")) return false;
+  return fromId === chatId;
+}
+
+async function leerBytesConLimite(bodyInput, maxBytes, truncar = false) {
+  const resp = bodyInput instanceof Request || bodyInput instanceof Response
+    ? bodyInput
+    : new Response(bodyInput);
+
+  if (!resp.body || typeof resp.body.getReader !== "function") {
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.length > maxBytes) {
+      return truncar
+        ? { bytes: buf.subarray(0, maxBytes), truncated: true, exceeded: false }
+        : { bytes: null, truncated: false, exceeded: true };
+    }
+    return { bytes: buf, truncated: false, exceeded: false };
+  }
+
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  let truncated = false;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      if (total + chunk.length > maxBytes) {
+        if (truncar) {
+          const restante = maxBytes - total;
+          if (restante > 0) {
+            chunks.push(chunk.subarray(0, restante));
+            total += restante;
+          }
+          truncated = true;
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        await reader.cancel().catch(() => {});
+        return { bytes: null, truncated: false, exceeded: true };
+      }
+      chunks.push(chunk);
+      total += chunk.length;
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return { bytes: out, truncated, exceeded: false };
+}
+
+// Parser MIME recursivo con límites globales de profundidad, partes y tamaño acumulado
 export function parsearMime(rawText, fallbackContentType = "") {
   const resultado = { plainBody: null, htmlBody: null, attachments: [] };
+  let partesProcesadas = 0;
+  let bytesAdjuntosAcumulados = 0;
+  const maxB64Chars = Math.ceil((MAX_INBOUND_ATT_BYTES * 4) / 3) + 4;
 
   function recorrer(bloque, ctRespaldo = "", profundidad = 0) {
-    if (profundidad > 8) return;
+    if (profundidad > 8 || partesProcesadas >= MAX_MIME_PARTS) return;
+    partesProcesadas++;
+
     const { rawHeaders, body } = separarCabecerasYCuerpo(bloque);
     const unfolded = rawHeaders.replace(/\r?\n[ \t]+/g, " ");
     const headersLower = unfolded.toLowerCase();
@@ -239,6 +367,7 @@ export function parsearMime(rawText, fallbackContentType = "") {
     if (ctHeader.includes("multipart/") && boundary) {
       const partes = dividirPorBoundary(body, boundary);
       for (const p of partes) {
+        if (partesProcesadas >= MAX_MIME_PARTS) break;
         const limpia = p.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
         if (limpia.length > 0) recorrer(limpia, "", profundidad + 1);
       }
@@ -253,7 +382,10 @@ export function parsearMime(rawText, fallbackContentType = "") {
         !ctHeader.includes("multipart/"));
 
     if (esAdjunto) {
-      let filename = `adjunto_${resultado.attachments.length + 1}`;
+      if (resultado.attachments.length >= MAX_INBOUND_ATTACHMENTS) return;
+
+      const nombreRespaldo = `adjunto_${resultado.attachments.length + 1}`;
+      let filename = nombreRespaldo;
       const fnStar = unfolded.match(/filename\*\s*=\s*[^']*'[^']*'([^;\r\n]+)/i);
       const fnSimple = unfolded.match(/(?:filename|name)\s*=\s*(?:"([^"]+)"|([^;\r\n]+))/i);
 
@@ -266,6 +398,7 @@ export function parsearMime(rawText, fallbackContentType = "") {
       } else if (fnSimple) {
         filename = decodificarRfc2047((fnSimple[1] || fnSimple[2]).trim());
       }
+      filename = sanitizarNombreArchivo(filename, nombreRespaldo);
 
       const ctMatch = ctHeader.match(/content-type:\s*([^;\s\r\n]+)/i);
       const contentType = ctMatch ? ctMatch[1].trim() : "application/octet-stream";
@@ -276,7 +409,7 @@ export function parsearMime(rawText, fallbackContentType = "") {
       if (/content-transfer-encoding:\s*base64/i.test(headersLower)) {
         try {
           b64Raw = body.replace(/[^A-Za-z0-9+/=]/g, "");
-          if (b64Raw.length > 0 && b64Raw.length < 27_000_000) {
+          if (b64Raw.length > 0 && b64Raw.length <= maxB64Chars) {
             const bin = atob(b64Raw);
             fileBytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
           }
@@ -286,12 +419,18 @@ export function parsearMime(rawText, fallbackContentType = "") {
       } else {
         const decoded = decodificarCuerpoTexto(body, headersLower);
         fileBytes = encoder.encode(decoded);
-        if (fileBytes.length > 0 && fileBytes.length < 20_000_000) {
+        if (fileBytes.length > 0 && fileBytes.length <= MAX_INBOUND_ATT_BYTES) {
           b64Raw = bytesABase64(fileBytes);
         }
       }
 
-      if (fileBytes && fileBytes.length > 0) {
+      if (
+        fileBytes &&
+        fileBytes.length > 0 &&
+        fileBytes.length <= MAX_INBOUND_ATT_BYTES &&
+        bytesAdjuntosAcumulados + fileBytes.length <= MAX_INBOUND_TOTAL_ATT_BYTES
+      ) {
+        bytesAdjuntosAcumulados += fileBytes.length;
         resultado.attachments.push({ filename, contentType, bytes: fileBytes, base64: b64Raw });
       }
       return;
@@ -325,14 +464,24 @@ function extraerCorreoPuro(textoRemitente, respaldo = "") {
 function extraerMetaRespuesta(replyMsg) {
   if (!replyMsg) return null;
 
+  const construirMeta = (correoRaw, asuntoRaw, msgIdRaw) => {
+    const toEmail = String(correoRaw || "").trim();
+    if (!esCorreoValido(toEmail)) return null;
+    return {
+      toEmail,
+      subject: sanitizarCabeceraLinea(asuntoRaw || "Sin Asunto", 250) || "Sin Asunto",
+      msgId: sanitizarCabeceraLinea(msgIdRaw || "", 250),
+    };
+  };
+
   // 1) Prompt Force Reply con ancla segura (soporta asuntos con [corchetes])
   const anchored = replyMsg.match(/^\[([^\]]+)\]\[([\s\S]*)\]\[([^\]]*)\]\s*Escribe tu respuesta abajo:/);
   if (anchored) {
-    return { toEmail: anchored[1].trim(), subject: anchored[2].trim(), msgId: anchored[3].trim() };
+    return construirMeta(anchored[1], anchored[2], anchored[3]);
   }
   const legacy = replyMsg.match(/^\[([^\]]+)\]\[([\s\S]*)\]\[([^\]]*)\]/);
   if (legacy) {
-    return { toEmail: legacy[1].trim(), subject: legacy[2].trim(), msgId: legacy[3].trim() };
+    return construirMeta(legacy[1], legacy[2], legacy[3]);
   }
 
   // 2) Swipe-reply directo sobre una tarjeta de correo entrante
@@ -342,13 +491,7 @@ function extraerMetaRespuesta(replyMsg) {
   if ((replyToMatch || fromMatch) && subjectMatch) {
     const refMatch = replyMsg.match(/^Ref:\s*(.+)$/m);
     const toEmail = extraerCorreoPuro(replyToMatch ? replyToMatch[1] : fromMatch[1]);
-    if (toEmail) {
-      return {
-        toEmail,
-        subject: subjectMatch[1].trim(),
-        msgId: refMatch ? refMatch[1].trim() : "",
-      };
-    }
+    return construirMeta(toEmail, subjectMatch[1], refMatch ? refMatch[1] : "");
   }
   return null;
 }
@@ -450,7 +593,7 @@ async function descargarAdjuntoTelegram(botToken, msg) {
     if (bytes.length > MAX_OUTBOUND_ATT_BYTES) {
       return { error: "⚠️ El archivo adjunto supera el límite de 10 MB." };
     }
-    return { name: filename, content: bytesABase64(bytes) };
+    return { name: sanitizarNombreArchivo(filename, "adjunto"), content: bytesABase64(bytes) };
   } catch {
     return { error: "⚠️ Error descargando el adjunto desde Telegram." };
   }
@@ -474,7 +617,8 @@ export function crearWorker(wasmModule) {
       const authResults = message.headers.get("authentication-results") || "";
       const pureEmail = extraerCorreoPuro(headerReplyTo || headerFrom, message.from || "");
 
-      const rawText = await new Response(message.raw).text();
+      const rawLeido = await leerBytesConLimite(message.raw, MAX_RAW_EMAIL_BYTES, true);
+      const rawText = decoder.decode(rawLeido.bytes);
       const mime = parsearMime(rawText, message.headers.get("content-type") || "");
 
       const cuerpoParaLux = (mime.plainBody || "").slice(0, 8000);
@@ -607,8 +751,25 @@ export function crearWorker(wasmModule) {
       }
       const senderEmail = env.SENDER_EMAIL || "noreply@example.com";
 
+      const contentLength = Number(request.headers.get("content-length"));
+      if (Number.isFinite(contentLength) && contentLength > MAX_WEBHOOK_BYTES) {
+        return new Response("Payload demasiado grande", { status: 413 });
+      }
+
       try {
-        const payload = await request.json();
+        const cuerpoWebhook = await leerBytesConLimite(request, MAX_WEBHOOK_BYTES, false);
+        if (cuerpoWebhook.exceeded) {
+          return new Response("Payload demasiado grande", { status: 413 });
+        }
+        let payload;
+        try {
+          payload = JSON.parse(decoder.decode(cuerpoWebhook.bytes));
+        } catch {
+          return new Response("JSON inválido", { status: 400 });
+        }
+        if (!payload || typeof payload !== "object") {
+          return new Response("JSON inválido", { status: 400 });
+        }
 
         // 1. INTERCEPTOR DE BOTONES (Callback Queries)
         if (payload.callback_query) {
@@ -616,7 +777,9 @@ export function crearWorker(wasmModule) {
           const data = cb.data || "";
           const cbChatId = String(cb.message?.chat?.id ?? "");
 
-          if (cbChatId !== chatId) return new Response("No autorizado", { status: 403 });
+          if (cbChatId !== chatId || !esUsuarioTelegramAutorizado(env, chatId, cb.from)) {
+            return new Response("No autorizado", { status: 403 });
+          }
 
           if (data === "ignore") {
             await fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
@@ -641,17 +804,19 @@ export function crearWorker(wasmModule) {
             const refMatch = originalText.match(/^Ref:\s*(.+)$/m);
             const originalMessageId = refMatch ? refMatch[1].trim().replace(/[\[\]]/g, "") : "";
 
-            const resLux = invocarLux(wasmModule, {
-              accion: "formatear_respuesta",
-              asunto: originalSubject,
-              texto: "",
-            });
+            if (esCorreoValido(targetEmail)) {
+              const resLux = invocarLux(wasmModule, {
+                accion: "formatear_respuesta",
+                asunto: sanitizarCabeceraLinea(originalSubject, 250) || "Sin Asunto",
+                texto: "",
+              });
 
-            await enviarMensajeTelegram(botToken, {
-              chat_id: cbChatId,
-              text: `[${targetEmail}][${resLux.asunto_respuesta}][${originalMessageId}] Escribe tu respuesta abajo:`,
-              reply_markup: { force_reply: true, selective: true },
-            });
+              await enviarMensajeTelegram(botToken, {
+                chat_id: cbChatId,
+                text: `[${targetEmail}][${resLux.asunto_respuesta}][${sanitizarCabeceraLinea(originalMessageId, 250)}] Escribe tu respuesta abajo:`,
+                reply_markup: { force_reply: true, selective: true },
+              });
+            }
           }
 
           await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
@@ -669,11 +834,13 @@ export function crearWorker(wasmModule) {
           const text = msg.text || msg.caption || "";
           const tieneAdjunto = Boolean(msg.document || (Array.isArray(msg.photo) && msg.photo.length > 0));
 
-          if (reqChatId !== chatId) return new Response("No autorizado", { status: 403 });
+          if (reqChatId !== chatId || !esUsuarioTelegramAutorizado(env, chatId, msg.from)) {
+            return new Response("No autorizado", { status: 403 });
+          }
           if (!text && !tieneAdjunto) return new Response("OK", { status: 200 });
 
-          // 2.1 Respuesta Nativa (Force Reply o Swipe-Reply directo sobre tarjeta)
-          if (msg.reply_to_message) {
+          // 2.1 Respuesta Nativa (Force Reply o Swipe-Reply directo sobre tarjeta del bot)
+          if (msg.reply_to_message && msg.reply_to_message.from?.is_bot === true) {
             const replyMsg = msg.reply_to_message.text || "";
             const meta = extraerMetaRespuesta(replyMsg);
             if (meta) {
