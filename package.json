@@ -8,5 +8,8 @@
     "test": "node test/worker.test.mjs",
     "check": "./build.sh && node test/worker.test.mjs",
     "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
   }
 }

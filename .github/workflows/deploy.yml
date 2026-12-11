@@ -21,15 +21,22 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Preparar Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+          cache: "npm"
 
       - name: Descargar y verificar SHA-256 de Lux
         run: |
@@ -41,10 +48,12 @@ jobs:
           chmod +x ./lux
           ./lux --version
 
-      - name: Preparar clave de firma Ed25519 obligatoria
+      - name: Compilar y firmar WASM con identidad aislada
         env:
           LUX_CLAVE_FIRMA_B64: ${{ secrets.LUX_CLAVE_FIRMA_B64 }}
           LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
+          LUX_FIRMAR: "1"
+          LUX_AUTOR_FIRMA: "CARC3LT-CI"
         run: |
           set -euo pipefail
           if [ -z "${LUX_CLAVE_FIRMA_B64:-}" ]; then
@@ -55,38 +64,17 @@ jobs:
             echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY; se rechaza verificación sin identidad anclada."
             exit 1
           fi
+          KEY_PATH="${{ runner.temp }}/lux-ci.key"
+          trap 'rm -f "$KEY_PATH"' EXIT
           umask 077
-          printf '%s' "$LUX_CLAVE_FIRMA_B64" | base64 -d > "${{ runner.temp }}/lux-ci.key"
-          if [ ! -s "${{ runner.temp }}/lux-ci.key" ]; then
+          printf '%s' "$LUX_CLAVE_FIRMA_B64" | base64 -d > "$KEY_PATH"
+          if [ ! -s "$KEY_PATH" ]; then
             echo "::error::LUX_CLAVE_FIRMA_B64 produjo un archivo de clave vacío."
             exit 1
           fi
-          echo "LUX_CLAVE_FIRMA=${{ runner.temp }}/lux-ci.key" >> "$GITHUB_ENV"
+          LUX_CLAVE_FIRMA="$KEY_PATH" LUX=./lux ./build.sh
 
-      - name: Compilar y firmar WASM
-        env:
-          LUX_FIRMAR: "1"
-          LUX_AUTOR_FIRMA: "CARC3LT-CI"
-        run: |
-          set -euo pipefail
-          if [ ! -s "${LUX_CLAVE_FIRMA:-}" ]; then
-            echo "::error::LUX_CLAVE_FIRMA no está cargada en el entorno de compilación."
-            exit 1
-          fi
-          LUX=./lux ./build.sh
-
-      - name: Verificar sello Ed25519 contra clave confiable
-        env:
-          LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${LUX_TRUSTED_PUBKEY:-}" ]; then
-            echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY."
-            exit 1
-          fi
-          ./lux verificar dist/edge.wasm --clave-publica "${LUX_TRUSTED_PUBKEY}"
-
-      - name: Limpiar clave temporal
+      - name: Limpieza de respaldo de clave temporal
         if: always()
         run: rm -f "${{ runner.temp }}/lux-ci.key"
 
@@ -104,12 +92,19 @@ jobs:
           printf '%s\n' "$AUDITORIA" | grep -q "wasi_snapshot_preview1.fd_write"
           printf '%s\n' "$AUDITORIA" | grep -q "wasi_snapshot_preview1.fd_read"
 
-      - name: Registrar procedencia del artefacto
+      - name: Verificar sello Ed25519 final y registrar procedencia
         env:
           LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
         run: |
           set -euo pipefail
+          test -s dist/edge.wasm
+          if [ -z "${LUX_TRUSTED_PUBKEY:-}" ]; then
+            echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY."
+            exit 1
+          fi
+          ./lux verificar dist/edge.wasm --clave-publica "${LUX_TRUSTED_PUBKEY}"
           WASM_SHA256=$(sha256sum dist/edge.wasm | awk '{print $1}')
+          echo "WASM_SHA256=${WASM_SHA256}" >> "$GITHUB_ENV"
           echo "commit=${GITHUB_SHA}"
           echo "lux_version=${LUX_VERSION}"
           echo "wasm_sha256=${WASM_SHA256}"
@@ -121,8 +116,17 @@ jobs:
             echo "- **Clave pública anclada:** \`${LUX_TRUSTED_PUBKEY}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Desplegar
+      - name: Generar atestación de procedencia SLSA
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/edge.wasm
+
+      - name: Instalar Wrangler bloqueado y desplegar
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@4.173.1 deploy
+        run: |
+          set -euo pipefail
+          npm ci
+          echo "${WASM_SHA256}  dist/edge.wasm" | sha256sum -c -
+          npx --no-install wrangler deploy
