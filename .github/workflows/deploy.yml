@@ -40,16 +40,27 @@ jobs:
           chmod +x ./lux
           ./lux --version
 
-      - name: Preparar clave de firma Ed25519 (si existe secret)
+      - name: Preparar clave de firma Ed25519 obligatoria
         env:
           LUX_CLAVE_FIRMA_B64: ${{ secrets.LUX_CLAVE_FIRMA_B64 }}
+          LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
         run: |
           set -euo pipefail
-          if [ -n "${LUX_CLAVE_FIRMA_B64:-}" ]; then
-            umask 077
-            printf '%s' "$LUX_CLAVE_FIRMA_B64" | base64 -d > "${{ runner.temp }}/lux-ci.key"
-            echo "LUX_CLAVE_FIRMA=${{ runner.temp }}/lux-ci.key" >> "$GITHUB_ENV"
+          if [ -z "${LUX_CLAVE_FIRMA_B64:-}" ]; then
+            echo "::error::Falta el secret obligatorio LUX_CLAVE_FIRMA_B64; se rechaza firma efímera."
+            exit 1
           fi
+          if [ -z "${LUX_TRUSTED_PUBKEY:-}" ]; then
+            echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY; se rechaza verificación sin identidad anclada."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$LUX_CLAVE_FIRMA_B64" | base64 -d > "${{ runner.temp }}/lux-ci.key"
+          if [ ! -s "${{ runner.temp }}/lux-ci.key" ]; then
+            echo "::error::LUX_CLAVE_FIRMA_B64 produjo un archivo de clave vacío."
+            exit 1
+          fi
+          echo "LUX_CLAVE_FIRMA=${{ runner.temp }}/lux-ci.key" >> "$GITHUB_ENV"
 
       - name: Compilar y firmar WASM
         env:
@@ -57,18 +68,22 @@ jobs:
           LUX_AUTOR_FIRMA: "CARC3LT-CI"
         run: |
           set -euo pipefail
+          if [ ! -s "${LUX_CLAVE_FIRMA:-}" ]; then
+            echo "::error::LUX_CLAVE_FIRMA no está cargada en el entorno de compilación."
+            exit 1
+          fi
           LUX=./lux ./build.sh
 
-      - name: Verificar sello Ed25519
+      - name: Verificar sello Ed25519 contra clave confiable
         env:
           LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
         run: |
           set -euo pipefail
-          if [ -n "${LUX_TRUSTED_PUBKEY:-}" ]; then
-            ./lux verificar dist/edge.wasm --clave-publica "${LUX_TRUSTED_PUBKEY}"
-          else
-            ./lux verificar dist/edge.wasm
+          if [ -z "${LUX_TRUSTED_PUBKEY:-}" ]; then
+            echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY."
+            exit 1
           fi
+          ./lux verificar dist/edge.wasm --clave-publica "${LUX_TRUSTED_PUBKEY}"
 
       - name: Limpiar clave temporal
         if: always()
