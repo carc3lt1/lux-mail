@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  LUX_VERSION: v4.8.0
+  LUX_VERSION: v5.0.1
   LUX_SHA256: "f00f259e4fd9338d2eff0627b6daf5fe8773297d855d2b5587a4dfc688f40c7e"
 
 concurrency:
@@ -97,7 +97,7 @@ jobs:
           LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
         run: |
           set -euo pipefail
-          test -s dist/edge.wasm
+          test -s dist/edge.wasm && test -s dist/edge.mjs && test -s dist/edge.mjs
           if [ -z "${LUX_TRUSTED_PUBKEY:-}" ]; then
             echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY."
             exit 1
