@@ -1,5 +1,5 @@
 name = "lux-mail"
-main = "src/worker.js"
+main = "src/worker.mjs"
 compatibility_date = "2026-12-01"
 
 [[rules]]

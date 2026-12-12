@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { crearWorker, invocarLux, parsearMime } from "../src/bridge.js";
+import { ejecutar } from "../dist/edge.mjs";
+import { parsearMime, enmarcarPayloadLux } from "../src/mime.mjs";
+import { crearWorker } from "../src/worker.mjs";
+
+function invocarLux(wasmModule, payloadObj) {
+  const { stdout } = ejecutar(wasmModule, enmarcarPayloadLux(payloadObj));
+  return JSON.parse(String(stdout || "").trim());
+}
 
 const wasmBytes = fs.readFileSync(new URL("../dist/edge.wasm", import.meta.url));
 const wasmModule = new WebAssembly.Module(wasmBytes);

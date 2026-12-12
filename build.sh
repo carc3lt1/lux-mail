@@ -15,6 +15,7 @@ fi
 
 mkdir -p dist
 "$LUX" probar src/motor.lux
+"$LUX" compilar src/edge.lux -o dist/edge.wasm --target edge
 "$LUX" construir --manifiesto lux.toml
 "$LUX" verificar dist/edge.wasm
 "$LUX" inspeccionar dist/edge.wasm
