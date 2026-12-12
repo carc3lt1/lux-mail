@@ -1,12 +1,12 @@
 # lux-mail
 
-Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v4.5.0](https://github.com/carc3lt1/lux-carc)** compilado a WebAssembly (`dist/edge.wasm`).
+Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v4.8.0](https://github.com/carc3lt1/lux-carc)** compilado a WebAssembly (`dist/edge.wasm`).
 
 ## Características
 - **Motor puro en Lux (`src/motor.lux`, 0 imports):** extractor HTML con descarte de `<style>`/`<script>`/comentarios y entidades, recorte de hilos citados, detección OTP/2FA endurecida (ignora URLs/precios/fechas, soporta `482-915` y correos solo-HTML), verificación `SPF/DKIM/DMARC`, soporte `Reply-To` y parser de `/enviar`.
 - **Puente WASI + Edge endurecido (`src/edge.lux`, `src/bridge.js`):** lectura multi-bloque UTF-8, validación de descriptores/límites de memoria WASI, parser MIME recursivo con límites globales (`64` partes, `10` adjuntos, `15 MB` acumulados) y sanitización de nombres, botón OTP de 1 toque (`copy_text`), *swipe-reply* directo con preservación de hilos (`In-Reply-To`/`References`), adjuntos entrantes/salientes, webhook *fail-closed* con firma (`X-Telegram-Bot-Api-Secret-Token`), límite de payload (`128 KB`), validación de usuario (`from.id`) y origen bot en respuestas, y respaldo DMARC automático vía Brevo.
 - **Integridad y manifiesto (`lux.toml`, `lux.sello`):** compilación declarativa con permisos mínimos (`consola,teclado`), sello criptográfico Ed25519 verificado contra clave pública anclada y auditoría estricta de imports WASI (`fd_write`, `fd_read`).
-- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA con `timeout-minutes: 10`, descarga de Lux `v4.5.0` validada por SHA-256, clave Ed25519 aislada con borrado automático, 8 pruebas unitarias en Lux + 11 pruebas E2E en Node, auditoría WASI, atestación oficial **SLSA v1** vía Sigstore (`actions/attest-build-provenance`) y despliegue reproducible en Cloudflare Workers con Wrangler bloqueado en `package-lock.json`.
+- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA con `timeout-minutes: 10`, descarga de Lux `v4.8.0` validada por SHA-256, clave Ed25519 aislada con borrado automático, 8 pruebas unitarias en Lux + 11 pruebas E2E en Node, auditoría WASI, atestación oficial **SLSA v1** vía Sigstore (`actions/attest-build-provenance`) y despliegue reproducible en Cloudflare Workers con Wrangler bloqueado en `package-lock.json`.
 
 ## Despliegue rápido (Fork)
 
