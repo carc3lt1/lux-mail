@@ -46,7 +46,6 @@ jobs:
           cp /tmp/lux-src/target/release/lux ./lux
           chmod +x ./lux
           ./lux --version
-
       - name: Compilar y firmar WASM con identidad aislada
         env:
           LUX_CLAVE_FIRMA_B64: ${{ secrets.LUX_CLAVE_FIRMA_B64 }}
