@@ -41,7 +41,7 @@ jobs:
       - name: Compilar Lux desde fuente (${LUX_VERSION})
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/carc3lt1/lux-compiler.git /tmp/lux-src && (git -C /tmp/lux-src checkout "${LUX_VERSION}" || true)
+          git clone --depth 1 --branch "${LUX_VERSION}" https://github.com/carc3lt1/lux-carc.git /tmp/lux-src || git clone --depth 1 https://github.com/carc3lt1/lux-carc.git /tmp/lux-src
           cargo build --release --manifest-path /tmp/lux-src/Cargo.toml
           cp /tmp/lux-src/target/release/lux ./lux
           chmod +x ./lux
