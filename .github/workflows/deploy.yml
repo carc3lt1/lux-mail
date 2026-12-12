@@ -38,13 +38,12 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Descargar y verificar SHA-256 de Lux
+      - name: Compilar Lux desde fuente (${LUX_VERSION})
         run: |
           set -euo pipefail
-          curl -fsSL \
-            "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64" \
-            -o ./lux
-          echo "${LUX_SHA256}  ./lux" | sha256sum -c -
+          git clone --depth 1 --branch "${LUX_VERSION}" https://github.com/carc3lt1/lux-compiler.git /tmp/lux-src
+          cargo build --release --manifest-path /tmp/lux-src/Cargo.toml
+          cp /tmp/lux-src/target/release/lux ./lux
           chmod +x ./lux
           ./lux --version
 
