@@ -10,7 +10,7 @@ permissions:
 
 env:
   LUX_VERSION: v4.8.0
-  LUX_SHA256: "295067bbf8ed20b7812f2eed14280fba6a0b4ddb0d4bc33375f4c0fb7ef4b9f5"
+  LUX_SHA256: "f00f259e4fd9338d2eff0627b6daf5fe8773297d855d2b5587a4dfc688f40c7e"
 
 concurrency:
   group: lux-mail-production
