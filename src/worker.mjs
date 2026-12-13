@@ -1,4 +1,3 @@
-import wasmModule from "../dist/edge.wasm";
 import { ejecutar } from "../dist/edge.mjs";
 
 const decoder = new TextDecoder("utf-8");
@@ -530,11 +529,11 @@ export function crearWorker(wasmModule) {
   };
 }
 
-let _wasmCache = wasmModule;
+let _wasmCache = null;
 
 function _resolverWasm(env) {
   if (env && env.EDGE_WASM) return env.EDGE_WASM;
-  return _wasmCache || wasmModule;
+  return _wasmCache;
 }
 
 export default {
