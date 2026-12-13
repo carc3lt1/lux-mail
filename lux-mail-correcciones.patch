@@ -1,0 +1,706 @@
+diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml
+index bdd8f64..636bd70 100644
+--- a/.github/workflows/deploy.yml
++++ b/.github/workflows/deploy.yml
+@@ -10,7 +10,8 @@ permissions:
+ 
+ env:
+   LUX_VERSION: v5.0.1
+-  LUX_SHA256: "f00f259e4fd9338d2eff0627b6daf5fe8773297d855d2b5587a4dfc688f40c7e"
++  # SHA-256 del binario publicado en el release de Lux (lux-linux-x86_64). Se verifica ANTES de ejecutarlo.
++  LUX_SHA256: "6a168b9abc21e099239c683dc540a05ab9e0ec9f9d7e56cb504634e130cb47ad"
+ 
+ concurrency:
+   group: lux-mail-production
+@@ -38,14 +39,15 @@ jobs:
+           node-version: "22"
+           cache: "npm"
+ 
+-      - name: Compilar Lux desde fuente (${LUX_VERSION})
++      - name: Descargar Lux ${{ env.LUX_VERSION }} y verificar SHA-256
+         run: |
+           set -euo pipefail
+-          git clone --depth 1 --branch "${LUX_VERSION}" https://github.com/carc3lt1/lux-carc.git /tmp/lux-src || git clone --depth 1 https://github.com/carc3lt1/lux-carc.git /tmp/lux-src
+-          cargo build --release --manifest-path /tmp/lux-src/Cargo.toml
+-          cp /tmp/lux-src/target/release/lux ./lux
++          curl --fail --silent --show-error --location --retry 3 \
++            -o ./lux "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64"
++          echo "${LUX_SHA256}  ./lux" | sha256sum -c -
+           chmod +x ./lux
+-          ./lux --version
++          ./lux --version | grep -qx "lux ${LUX_VERSION#v}"
++
+       - name: Compilar y firmar WASM con identidad aislada
+         env:
+           LUX_CLAVE_FIRMA_B64: ${{ secrets.LUX_CLAVE_FIRMA_B64 }}
+@@ -95,7 +97,7 @@ jobs:
+           LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
+         run: |
+           set -euo pipefail
+-          test -s dist/edge.wasm && test -s dist/edge.mjs && test -s dist/edge.mjs
++          test -s dist/edge.wasm && test -s dist/edge.mjs
+           if [ -z "${LUX_TRUSTED_PUBKEY:-}" ]; then
+             echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY."
+             exit 1
+diff --git a/README.md b/README.md
+index c1c351e..02d434f 100644
+--- a/README.md
++++ b/README.md
+@@ -1,12 +1,12 @@
+ # lux-mail
+ 
+-Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v4.8.0](https://github.com/carc3lt1/lux-carc)** compilado a WebAssembly (`dist/edge.wasm`).
++Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v5.0.1](https://github.com/carc3lt1/lux-carc)** compilado a WebAssembly (`dist/edge.wasm`).
+ 
+ ## Características
+-- **Motor puro en Lux (`src/motor.lux`, 0 imports):** extractor HTML con descarte de `<style>`/`<script>`/comentarios y entidades, recorte de hilos citados, detección OTP/2FA endurecida (ignora URLs/precios/fechas, soporta `482-915` y correos solo-HTML), verificación `SPF/DKIM/DMARC`, soporte `Reply-To` y parser de `/enviar`.
+-- **Puente WASI + Edge endurecido (`src/edge.lux`, `src/bridge.js`):** lectura multi-bloque UTF-8, validación de descriptores/límites de memoria WASI, parser MIME recursivo con límites globales (`64` partes, `10` adjuntos, `15 MB` acumulados) y sanitización de nombres, botón OTP de 1 toque (`copy_text`), *swipe-reply* directo con preservación de hilos (`In-Reply-To`/`References`), adjuntos entrantes/salientes, webhook *fail-closed* con firma (`X-Telegram-Bot-Api-Secret-Token`), límite de payload (`128 KB`), validación de usuario (`from.id`) y origen bot en respuestas, y respaldo DMARC automático vía Brevo.
++- **Motor puro en Lux (`src/motor.lux`, 0 imports):** extractor HTML con descarte de `<style>`/`<script>`/comentarios y entidades, recorte de hilos citados, detección OTP/2FA endurecida (ignora URLs/precios/fechas, soporta `482-915` y correos solo-HTML), verificación `SPF/DKIM/DMARC` (la insignia ✅ exige `dmarc=pass`), soporte `Reply-To` y parser de `/enviar`.
++- **Puente WASI + Edge endurecido (`src/edge.lux`, `src/worker.mjs`, `src/mime.mjs`; el puente WASI `dist/edge.mjs` lo genera Lux con `--target edge`):** lectura multi-bloque UTF-8, validación de descriptores/límites de memoria WASI, parser MIME recursivo con límites globales (`64` partes, `10` adjuntos, `15 MB` acumulados) y sanitización de nombres, botón OTP de 1 toque (`copy_text`), *swipe-reply* directo con preservación de hilos (`In-Reply-To`/`References`), adjuntos entrantes/salientes, webhook *fail-closed* con firma (`X-Telegram-Bot-Api-Secret-Token`), límite de payload (`128 KB`), validación de usuario (`from.id`) y origen bot en respuestas, y respaldo DMARC automático vía Brevo.
+ - **Integridad y manifiesto (`lux.toml`, `lux.sello`):** compilación declarativa con permisos mínimos (`consola,teclado`), sello criptográfico Ed25519 verificado contra clave pública anclada y auditoría estricta de imports WASI (`fd_write`, `fd_read`).
+-- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA con `timeout-minutes: 10`, descarga de Lux `v4.8.0` validada por SHA-256, clave Ed25519 aislada con borrado automático, 8 pruebas unitarias en Lux + 11 pruebas E2E en Node, auditoría WASI, atestación oficial **SLSA v1** vía Sigstore (`actions/attest-build-provenance`) y despliegue reproducible en Cloudflare Workers con Wrangler bloqueado en `package-lock.json`.
++- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA con `timeout-minutes: 10`, descarga de Lux `v5.0.1` validada por SHA-256 (hash fijado en el workflow), clave Ed25519 aislada con borrado automático, 11 pruebas unitarias en Lux + 16 pruebas E2E en Node, auditoría WASI, atestación oficial **SLSA v1** vía Sigstore (`actions/attest-build-provenance`) y despliegue reproducible en Cloudflare Workers con Wrangler bloqueado en `package-lock.json`.
+ 
+ ## Despliegue rápido (Fork)
+ 
+@@ -59,7 +59,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
+ ## Desarrollo y pruebas locales
+ 
+ ~~~bash
+-# Compilar con lux.toml y correr pruebas Lux (8) + Node E2E (11)
++# Compilar con lux.toml y correr pruebas Lux (11) + Node E2E (16)
+ npm run check
+ 
+ # Compilar con sello Ed25519 y auditar el binario resultante
+@@ -67,3 +67,12 @@ LUX_FIRMAR=1 ./build.sh
+ lux verificar dist/edge.wasm --clave-publica "<@HEX_CONFIABLE>"
+ lux inspeccionar dist/edge.wasm
+ ~~~
++
++## Seguridad: qué garantiza y qué no
++
++- **Quién puede operar el bot:** solo el chat `TELEGRAM_CHAT_ID` y, en grupos, los IDs de `TELEGRAM_ALLOWED_USER_IDS`. El webhook falla cerrado sin `TELEGRAM_WEBHOOK_SECRET`.
++- **Respuestas a hilos:** el destinatario se lee del texto de la tarjeta que el propio bot envió. Las cabeceras del correo entrante (`From`, `Reply-To`, `Subject`) se aplanan a una sola línea antes de renderizarlas, para que un remitente no pueda fabricar líneas como `Responder a:`. Solo se aceptan respuestas sobre mensajes de **este** bot (el ID sale del token).
++- **Insignia «Remitente verificado»:** depende de la cabecera `Authentication-Results` que añade Cloudflare; exige `dmarc=pass`. Con SPF/DKIM válidos pero sin DMARC muestra «Verificación parcial».
++- **Sello Ed25519 (`lux.sello`):** se firma y verifica durante el despliegue; el Worker **no** lo comprueba en tiempo de ejecución. La procedencia verificable es la atestación SLSA (`gh attestation verify dist/edge.wasm --repo <tu-fork>`).
++- **Errores del webhook:** tras autenticar la petición se responde siempre `200`, porque Telegram reintenta cualquier respuesta no 2xx y eso duplicaría correos ya enviados. El fallo se avisa por chat.
++- **Límites:** correo entrante 20 MB, 64 partes MIME, 10 adjuntos (15 MB acumulados); adjunto saliente 10 MB; webhook 128 KB.
+diff --git a/src/mime.mjs b/src/mime.mjs
+index 946aeb9..ed75ce2 100644
+--- a/src/mime.mjs
++++ b/src/mime.mjs
+@@ -2,10 +2,6 @@
+ 
+ const encoder = new TextEncoder();
+ 
+-const MAX_OUTBOUND_ATT_BYTES = 10 * 1024 * 1024;
+-const MAX_WASI_OUTPUT_BYTES = 1 * 1024 * 1024;
+-const MAX_WEBHOOK_BYTES = 128 * 1024;
+-const MAX_RAW_EMAIL_BYTES = 20 * 1024 * 1024;
+ const MAX_MIME_PARTS = 64;
+ const MAX_INBOUND_ATTACHMENTS = 10;
+ const MAX_INBOUND_ATT_BYTES = 10 * 1024 * 1024;
+@@ -33,82 +29,6 @@ function dividirEnBloquesUtf8(texto, maxBytes = 800) {
+   return bloques;
+ }
+ 
+-// Ejecuta una llamada aislada al binario edge.wasm de Lux vía WASI stdin/stdout
+-export function invocarLux(wasmModule, payloadObj) {
+-  const json = JSON.stringify(payloadObj);
+-  const trama = dividirEnBloquesUtf8(json, 800).join("\n") + "\n__FIN__\n";
+-  const inputBuf = encoder.encode(trama);
+-  let inputPos = 0;
+-
+-  const chunksSalida = [];
+-  let totalOutputBytes = 0;
+-  let memory;
+-
+-  const instance = new WebAssembly.Instance(wasmModule, {
+-    wasi_snapshot_preview1: {
+-      fd_write(fd, iovs, iovsLen, nwritten) {
+-        if (fd !== 1 && fd !== 2) return 8; // WASI EBADF
+-        const memLen = memory.buffer.byteLength;
+-        if (iovs > memLen || iovsLen > 1024 || iovsLen * 8 > memLen - iovs || nwritten > memLen - 4) {
+-          return 21; // WASI EFAULT
+-        }
+-        const view = new DataView(memory.buffer);
+-        let written = 0;
+-        for (let i = 0; i < iovsLen; i++) {
+-          const ptr = view.getUint32(iovs + i * 8, true);
+-          const len = view.getUint32(iovs + i * 8 + 4, true);
+-          if (ptr > memLen || len > memLen - ptr) return 21;
+-          if (fd === 1) {
+-            totalOutputBytes += len;
+-            if (totalOutputBytes > MAX_WASI_OUTPUT_BYTES) {
+-              throw new Error("Salida WASI excede el límite permitido");
+-            }
+-            chunksSalida.push(new Uint8Array(memory.buffer.slice(ptr, ptr + len)));
+-          }
+-          written += len;
+-        }
+-        view.setUint32(nwritten, written, true);
+-        return 0;
+-      },
+-      fd_read(fd, iovs, iovsLen, nread) {
+-        if (fd !== 0) return 8; // WASI EBADF
+-        const memLen = memory.buffer.byteLength;
+-        if (iovs > memLen || iovsLen > 1024 || iovsLen * 8 > memLen - iovs || nread > memLen - 4) {
+-          return 21; // WASI EFAULT
+-        }
+-        const view = new DataView(memory.buffer);
+-        const memBytes = new Uint8Array(memory.buffer);
+-        let total = 0;
+-        for (let i = 0; i < iovsLen && inputPos < inputBuf.length; i++) {
+-          const ptr = view.getUint32(iovs + i * 8, true);
+-          const len = view.getUint32(iovs + i * 8 + 4, true);
+-          if (ptr > memLen || len > memLen - ptr) return 21;
+-          const n = Math.min(len, inputBuf.length - inputPos);
+-          memBytes.set(inputBuf.subarray(inputPos, inputPos + n), ptr);
+-          inputPos += n;
+-          total += n;
+-        }
+-        view.setUint32(nread, total, true);
+-        return 0;
+-      },
+-    },
+-  });
+-
+-  memory = instance.exports.memory;
+-  instance.exports._start();
+-
+-  const totalLen = chunksSalida.reduce((acc, c) => acc + c.length, 0);
+-  const out = new Uint8Array(totalLen);
+-  let offset = 0;
+-  for (const c of chunksSalida) {
+-    out.set(c, offset);
+-    offset += c.length;
+-  }
+-
+-  const textoSalida = decoder.decode(out).trim();
+-  return JSON.parse(textoSalida);
+-}
+-
+ // Comparación en tiempo constante para validar secretos del webhook
+ export function compararSecretoSeguro(recibido, esperado) {
+   if (typeof recibido !== "string" || typeof esperado !== "string") return false;
+@@ -293,6 +213,25 @@ export function esUsuarioTelegramAutorizado(env, chatId, fromUser) {
+   return fromId === chatId;
+ }
+ 
++export function escaparHtml(texto) {
++  return String(texto ?? "")
++    .replace(/&/g, "&amp;")
++    .replace(/</g, "&lt;")
++    .replace(/>/g, "&gt;")
++    .replace(/"/g, "&quot;");
++}
++
++// ¿El mensaje respondido lo envió ESTE bot? `is_bot` por sí solo acepta a cualquier otro bot
++// del grupo. El id numérico del bot es el prefijo público del token ("123456:ABC...").
++export function esMensajeDelBot(fromUser, botToken) {
++  if (!fromUser || fromUser.is_bot !== true) return false;
++  const botId = String(botToken || "").split(":")[0];
++  if (/^\d+$/.test(botId) && fromUser.id != null) {
++    return String(fromUser.id) === botId;
++  }
++  return true;
++}
++
+ export async function leerBytesConLimite(bodyInput, maxBytes, truncar = false) {
+   const resp = bodyInput instanceof Request || bodyInput instanceof Response
+     ? bodyInput
+diff --git a/src/motor.lux b/src/motor.lux
+index 60de23d..fd42bf1 100644
+--- a/src/motor.lux
++++ b/src/motor.lux
+@@ -245,7 +245,9 @@ funcion limpiar_cuerpo_plano(cuerpo: texto) -> texto {
+     si longitud(recortar(sin_citas)) == 0 {
+         retorna ""
+     }
+-    sea sin_tags: texto = normalizar_lineas(extraer_texto_html(sin_citas))
++    // El texto plano NO se pasa por extraer_texto_html: se perdería "<usuario@dominio.com>" y un
++    // '<' suelto ("3 < 5") descartaría el resto del mensaje. El HTML ya llega convertido a texto.
++    sea sin_tags: texto = normalizar_lineas(sin_citas)
+     si longitud(sin_tags) > 500 {
+         sin_tags = subcadena(sin_tags, 0, 500) + "..."
+     }
+@@ -279,22 +281,48 @@ funcion limpiar_urls_para_otp(t: texto) -> texto {
+     retorna unir(seguros, " ")
+ }
+ 
++// Palabra completa: "pin" no debe coincidir con "shipping" ni "code" con "barcode".
++funcion contiene_palabra(t: texto, palabra: texto) -> booleano {
++    sea n: entero = longitud(t)
++    sea m: entero = longitud(palabra)
++    sea desde: entero = 0
++    mientras desde + m <= n {
++        sea pos: entero = buscar_texto_desde(t, palabra, desde)
++        si pos < 0 {
++            retorna falso
++        }
++        sea ant: texto = ""
++        si pos > 0 {
++            ant = subcadena(t, pos - 1, pos)
++        }
++        sea sig: texto = ""
++        si pos + m < n {
++            sig = subcadena(t, pos + m, pos + m + 1)
++        }
++        si no es_letra_ascii(ant) y no es_letra_ascii(sig) {
++            retorna verdadero
++        }
++        desde = pos + 1
++    }
++    retorna falso
++}
++
+ funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
+     sea combinado: texto = limpiar_urls_para_otp(asunto + " " + cuerpo)
+     sea min: texto = a_minusculas(combinado)
+     sea contexto: booleano = contiene_texto(min, "código")
+         o contiene_texto(min, "codigo")
+-        o contiene_texto(min, "code")
+-        o contiene_texto(min, "otp")
++        o contiene_palabra(min, "code")
++        o contiene_palabra(min, "otp")
+         o contiene_texto(min, "verific")
+-        o contiene_texto(min, "token")
+-        o contiene_texto(min, "pin")
++        o contiene_palabra(min, "token")
++        o contiene_palabra(min, "pin")
+         o contiene_texto(min, "clave")
+         o contiene_texto(min, "acceso")
+-        o contiene_texto(min, "login")
++        o contiene_palabra(min, "login")
+         o contiene_texto(min, "autentic")
+-        o contiene_texto(min, "2fa")
+-        o contiene_texto(min, "mfa")
++        o contiene_palabra(min, "2fa")
++        o contiene_palabra(min, "mfa")
+         o contiene_texto(min, "passcode")
+         o contiene_texto(min, "confirmac")
+         o contiene_texto(min, "un solo uso")
+@@ -375,6 +403,26 @@ funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
+     retorna candidato_corto
+ }
+ 
++// Resultado del PRIMER segmento "<metodo>=<valor>" de un Authentication-Results (segmentos
++// separados por ';'). Exige el método al inicio del segmento, así "x-dmarc=pass" o
++// "dmarc=none, y; dmarc=pass" no se confunden con un "dmarc=pass" real.
++funcion resultado_metodo(auth_min: texto, metodo: texto) -> texto {
++    sea segmentos: lista<texto> = dividir(auth_min, ";")
++    sea prefijo: texto = metodo + "="
++    para seg en segmentos {
++        sea s: texto = recortar(seg)
++        si empieza_con_txt(s, prefijo) {
++            sea resto: texto = recortar(subcadena(s, longitud(prefijo), longitud(s)))
++            sea palabras: lista<texto> = dividir(resto, " ")
++            si longitud(palabras) == 0 {
++                retorna ""
++            }
++            retorna recortar(palabras[0])
++        }
++    }
++    retorna ""
++}
++
+ funcion evaluar_autenticacion(auth_results: texto) -> mapa<texto> {
+     sea res: mapa<texto> = {}
+     sea limpio: texto = recortar(auth_results)
+@@ -385,17 +433,20 @@ funcion evaluar_autenticacion(auth_results: texto) -> mapa<texto> {
+     }
+ 
+     sea min: texto = a_minusculas(limpio)
+-    sea dmarc_fail: booleano = contiene_texto(min, "dmarc=fail")
+-    sea spf_fail: booleano = contiene_texto(min, "spf=fail") o contiene_texto(min, "spf=softfail")
+-    sea dkim_fail: booleano = contiene_texto(min, "dkim=fail")
+-    sea dmarc_pass: booleano = contiene_texto(min, "dmarc=pass")
+-    sea spf_pass: booleano = contiene_texto(min, "spf=pass")
+-    sea dkim_pass: booleano = contiene_texto(min, "dkim=pass")
++    sea r_dmarc: texto = resultado_metodo(min, "dmarc")
++    sea r_spf: texto = resultado_metodo(min, "spf")
++    sea r_dkim: texto = resultado_metodo(min, "dkim")
++    sea dmarc_fail: booleano = r_dmarc == "fail"
++    sea spf_fail: booleano = r_spf == "fail" o r_spf == "softfail"
++    sea dkim_fail: booleano = r_dkim == "fail"
++    sea dmarc_pass: booleano = r_dmarc == "pass"
++    sea spf_pass: booleano = r_spf == "pass"
++    sea dkim_pass: booleano = r_dkim == "pass"
+ 
+     si dmarc_fail o (spf_fail y dkim_fail) {
+         res["estado"] = "alerta"
+         res["linea"] = "\n<b>Seguridad:</b> ⚠️ Posible spoofing (falló SPF/DKIM/DMARC)"
+-    } sino si dmarc_pass o (spf_pass y dkim_pass) {
++    } sino si dmarc_pass {
+         res["estado"] = "verificado"
+         res["linea"] = "\n<b>Seguridad:</b> ✅ Remitente verificado (SPF/DKIM/DMARC)"
+     } sino si spf_pass o dkim_pass {
+@@ -761,3 +812,43 @@ funcion prueba_respuesta_no_duplica_re() {
+     afirmar_igual(r_res["asunto_respuesta"], "Re: Proyecto Lux")
+     afirmar_igual(r_res["html_cuerpo"], "<p>Listo &amp; &lt;probado&gt;<br>Saludos</p>")
+ }
++
++funcion prueba_autenticacion_estricta() {
++    sea casos: lista<texto> = [
++        "mx.cloudflare.net; spf=pass; dkim=pass; dmarc=none",
++        "mx.cloudflare.net; spf=pass; dkim=pass",
++        "mx.cloudflare.net; dmarc=none, x; dmarc=pass; spf=pass",
++        "x-dmarc=pass"
++    ]
++    sea esperados: lista<texto> = ["parcial", "parcial", "parcial", "desconocido"]
++    sea i: entero = 0
++    mientras i < longitud(casos) {
++        sea e: mapa<texto> = evaluar_autenticacion(casos[i])
++        afirmar_igual(e["estado"], esperados[i])
++        i = i + 1
++    }
++    sea ok: mapa<texto> = evaluar_autenticacion("mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass (p=reject)")
++    afirmar_igual(ok["estado"], "verificado")
++    sea mal: mapa<texto> = evaluar_autenticacion("mx.cloudflare.net; spf=softfail; dkim=fail; dmarc=pass")
++    afirmar_igual(mal["estado"], "alerta")
++}
++
++funcion prueba_texto_plano_conserva_menor_que() {
++    sea entrada: mapa<texto> = {}
++    entrada["accion"] = "correo_entrante"
++    entrada["remitente"] = "Cliente <c@empresa.example>"
++    entrada["asunto"] = "Consulta"
++    entrada["cuerpo_plano"] = "Escríbenos a <soporte@empresa.example> si 3 < 5 y te respondemos mañana."
++    entrada["tiene_html"] = "false"
++    entrada["ref_id"] = "<q@empresa.example>"
++    sea res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(entrada)))
++    afirmar(contiene_texto(res["telegram_html"], "&lt;soporte@empresa.example&gt;"), "conserva el correo entre <>")
++    afirmar(contiene_texto(res["telegram_html"], "te respondemos mañana"), "no descarta el resto tras un '<'")
++}
++
++funcion prueba_otp_no_confunde_pin_en_shipping() {
++    afirmar_igual(detectar_otp("Tu envío (shipping)", "Número de pedido 483920 fue enviado por shipping."), "")
++    afirmar_igual(detectar_otp("Tu PIN", "Tu PIN es 483920."), "483920")
++    afirmar(contiene_palabra("mi pin 1234", "pin"), "pin como palabra")
++    afirmar(no contiene_palabra("shipping", "pin"), "pin dentro de shipping no cuenta")
++}
+diff --git a/src/worker.mjs b/src/worker.mjs
+index e551312..9f49114 100644
+--- a/src/worker.mjs
++++ b/src/worker.mjs
+@@ -2,15 +2,14 @@ import { ejecutar } from "../dist/edge.mjs";
+ 
+ const decoder = new TextDecoder("utf-8");
+ const MAX_OUTBOUND_ATT_BYTES = 10 * 1024 * 1024;
+-const MAX_WASI_OUTPUT_BYTES = 1 * 1024 * 1024;
+ const MAX_WEBHOOK_BYTES = 128 * 1024;
+ const MAX_RAW_EMAIL_BYTES = 20 * 1024 * 1024;
+-const MAX_MIME_PARTS = 64;
+-const MAX_INBOUND_ATTACHMENTS = 10;
+-const MAX_INBOUND_ATT_BYTES = 10 * 1024 * 1024;
+-const MAX_INBOUND_TOTAL_ATT_BYTES = 15 * 1024 * 1024;
+ 
+-import { parsearMime, decodificarRfc2047, enmarcarPayloadLux, compararSecretoSeguro, bytesABase64, prepararHtmlParaLux, sanitizarNombreArchivo, sanitizarCabeceraLinea, esCorreoValido, esUsuarioTelegramAutorizado, leerBytesConLimite } from "./mime.mjs";
++import { parsearMime, decodificarRfc2047, enmarcarPayloadLux, compararSecretoSeguro, bytesABase64, prepararHtmlParaLux, sanitizarNombreArchivo, sanitizarCabeceraLinea, esCorreoValido, esUsuarioTelegramAutorizado, esMensajeDelBot, escaparHtml, leerBytesConLimite } from "./mime.mjs";
++
++// Las cabeceras decodificadas (RFC 2047) pueden traer CR/LF: se aplanan SIEMPRE antes de que
++// lleguen a la tarjeta de Telegram, de la que luego se re-parsean destinatario y asunto.
++const limpiarCabecera = (valor, max = 998) => sanitizarCabeceraLinea(decodificarRfc2047(valor), max);
+ 
+ function extraerCorreoPuro(textoRemitente, respaldo = "") {
+   const m = (textoRemitente || "").match(/<([^>\s]+@[^>\s]+)>/);
+@@ -173,32 +172,65 @@ export function crearWorker(wasmModule) {
+       const backupEmail = env.BACKUP_EMAIL;
+       const senderEmail = env.SENDER_EMAIL || "noreply@example.com";
+ 
+-      const headerFrom = decodificarRfc2047(message.headers.get("from") || message.from || "Desconocido");
+-      const headerReplyTo = decodificarRfc2047(message.headers.get("reply-to") || "");
+-      const headerSubject = decodificarRfc2047(message.headers.get("subject") || "Sin Asunto");
+-      const messageId = message.headers.get("Message-ID") || message.headers.get("message-id") || "";
+-      const authResults = message.headers.get("authentication-results") || "";
++      const headerFrom = limpiarCabecera(message.headers.get("from") || message.from || "Desconocido");
++      const headerReplyTo = limpiarCabecera(message.headers.get("reply-to") || "");
++      const headerSubject = limpiarCabecera(message.headers.get("subject") || "Sin Asunto", 250) || "Sin Asunto";
++      const messageId = sanitizarCabeceraLinea(
++        message.headers.get("Message-ID") || message.headers.get("message-id") || "",
++        250
++      );
++      // Solo la PRIMERA línea: el texto lo escribe Cloudflare, no el remitente.
++      const authResults = sanitizarCabeceraLinea(message.headers.get("authentication-results") || "", 500);
+       const pureEmail = extraerCorreoPuro(headerReplyTo || headerFrom, message.from || "");
+ 
+-      const rawLeido = await leerBytesConLimite(message.raw, MAX_RAW_EMAIL_BYTES, true);
+-      const rawText = decoder.decode(rawLeido.bytes);
+-      const mime = parsearMime(rawText, message.headers.get("content-type") || "");
+-
+-      const cuerpoParaLux = (mime.plainBody || "").slice(0, 8000);
+-      const htmlParaLux =
+-        !cuerpoParaLux.trim() && mime.htmlBody ? prepararHtmlParaLux(mime.htmlBody) : "";
+-
+-      const resLux = ejecutarLuxJson(wasmModule, {
+-        accion: "correo_entrante",
+-        remitente: headerFrom,
+-        reply_to: headerReplyTo,
+-        asunto: headerSubject,
+-        cuerpo_plano: cuerpoParaLux,
+-        cuerpo_html: htmlParaLux,
+-        tiene_html: mime.htmlBody ? "true" : "false",
+-        auth_results: authResults,
+-        ref_id: messageId,
+-      });
++      // Si el parser o el motor Lux fallan, NO se pierde el correo: se avisa en texto plano
++      // y se sigue con el reenvío de respaldo (antes la excepción abortaba todo el handler).
++      let mime;
++      let resLux;
++      try {
++        const rawLeido = await leerBytesConLimite(message.raw, MAX_RAW_EMAIL_BYTES, true);
++        const rawText = decoder.decode(rawLeido.bytes);
++        mime = parsearMime(rawText, message.headers.get("content-type") || "");
++
++        const cuerpoParaLux = (mime.plainBody || "").slice(0, 8000);
++        const htmlParaLux =
++          !cuerpoParaLux.trim() && mime.htmlBody ? prepararHtmlParaLux(mime.htmlBody) : "";
++
++        resLux = ejecutarLuxJson(wasmModule, {
++          accion: "correo_entrante",
++          remitente: headerFrom,
++          reply_to: headerReplyTo,
++          asunto: headerSubject,
++          cuerpo_plano: cuerpoParaLux,
++          cuerpo_html: htmlParaLux,
++          tiene_html: mime.htmlBody ? "true" : "false",
++          auth_results: authResults,
++          ref_id: messageId,
++        });
++      } catch (err) {
++        console.log("Fallo procesando el correo entrante:", err && err.message ? err.message : err);
++        try {
++          await enviarMensajeTelegram(botToken, {
++            chat_id: chatId,
++            text:
++              "⚠️ <b>Correo recibido, pero no se pudo procesar</b>\n" +
++              `<b>De:</b> <code>${escaparHtml(headerFrom)}</code>\n` +
++              `<b>Asunto:</b> <code>${escaparHtml(headerSubject)}</code>\n` +
++              "Revisa la copia de respaldo.",
++            parse_mode: "HTML",
++          });
++        } catch {
++          console.log("Fallo al contactar Telegram.");
++        }
++        if (backupEmail) {
++          try {
++            await message.forward(backupEmail);
++          } catch {
++            console.log("Fallo el reenvío de respaldo tras error de procesamiento.");
++          }
++        }
++        return;
++      }
+ 
+       const filasBotones = [];
+       if (resLux.otp && resLux.otp.length > 0) {
+@@ -276,8 +308,8 @@ export function crearWorker(wasmModule) {
+         }
+ 
+         const statusNotice = fallbackOk
+-          ? `🔄 <b>Reenvío DMARC Recuperado</b>\nCloudflare bloqueó el reenvío nativo de <code>${resLux.safe_from}</code>, pero se entregó exitosamente una copia de respaldo a <code>${backupEmail}</code> vía Brevo SMTP.`
+-          : `⚠️ <b>Error Crítico de Reenvío</b>\nNo se pudo entregar la copia a <code>${backupEmail}</code> ni por Cloudflare ni por el fallback de Brevo.`;
++          ? `🔄 <b>Reenvío DMARC Recuperado</b>\nCloudflare bloqueó el reenvío nativo de <code>${resLux.safe_from}</code>, pero se entregó exitosamente una copia de respaldo a <code>${escaparHtml(backupEmail)}</code> vía Brevo SMTP.`
++          : `⚠️ <b>Error Crítico de Reenvío</b>\nNo se pudo entregar la copia a <code>${escaparHtml(backupEmail)}</code> ni por Cloudflare ni por el fallback de Brevo.`;
+ 
+         await enviarMensajeTelegram(botToken, {
+           chat_id: chatId,
+@@ -403,7 +435,7 @@ export function crearWorker(wasmModule) {
+           if (!text && !tieneAdjunto) return new Response("OK", { status: 200 });
+ 
+           // 2.1 Respuesta Nativa (Force Reply o Swipe-Reply directo sobre tarjeta del bot)
+-          if (msg.reply_to_message && msg.reply_to_message.from?.is_bot === true) {
++          if (msg.reply_to_message && esMensajeDelBot(msg.reply_to_message.from, botToken)) {
+             const replyMsg = msg.reply_to_message.text || "";
+             const meta = extraerMetaRespuesta(replyMsg);
+             if (meta) {
+@@ -476,6 +508,11 @@ export function crearWorker(wasmModule) {
+               texto: text,
+             });
+ 
++            // Doble validación: el motor Lux es laxo con el destinatario; aquí se exige RFC-ish estricto.
++            if (resLux.ok === "true" && !esCorreoValido(resLux.para)) {
++              resLux.ok = "false";
++              resLux.error = "⚠️ <b>Correo destino inválido.</b>\nEjemplo: <code>/enviar usuario@dominio.com Asunto | Mensaje</code>";
++            }
+             if (resLux.ok !== "true") {
+               await enviarMensajeTelegram(botToken, {
+                 chat_id: chatId,
+@@ -522,27 +559,21 @@ export function crearWorker(wasmModule) {
+         }
+ 
+         return new Response("OK", { status: 200 });
+-      } catch {
+-        return new Response("Error interno", { status: 500 });
++      } catch (err) {
++        // Importante: NO devolver 5xx. Telegram reintenta toda actualización que no recibe 2xx,
++        // y si el correo ya salió por Brevo antes del fallo, el reintento lo enviaría DOS veces.
++        console.log("Error procesando webhook:", err && err.message ? err.message : err);
++        try {
++          await enviarMensajeTelegram(botToken, {
++            chat_id: chatId,
++            text: "❌ Error interno procesando tu mensaje. Verifica si la acción se completó antes de reintentar.",
++          });
++        } catch {
++          /* sin más recursos: se registra y se responde 200 igualmente */
++        }
++        return new Response("OK", { status: 200 });
+       }
+     },
+   };
+ }
+ 
+-let _wasmCache = null;
+-
+-function _resolverWasm(env) {
+-  if (env && env.EDGE_WASM) return env.EDGE_WASM;
+-  return _wasmCache;
+-}
+-
+-export default {
+-  async fetch(request, env, ctx) {
+-    const w = crearWorker(_resolverWasm(env));
+-    return w.fetch(request, env, ctx);
+-  },
+-  async email(message, env, ctx) {
+-    const w = crearWorker(_resolverWasm(env));
+-    if (w.email) return w.email(message, env, ctx);
+-  },
+-};
+diff --git a/test/worker.test.mjs b/test/worker.test.mjs
+index 484c3c3..9aa68ad 100644
+--- a/test/worker.test.mjs
++++ b/test/worker.test.mjs
+@@ -1,7 +1,7 @@
+ import assert from "node:assert/strict";
+ import fs from "node:fs";
+ import { ejecutar } from "../dist/edge.mjs";
+-import { parsearMime, enmarcarPayloadLux } from "../src/mime.mjs";
++import { parsearMime, enmarcarPayloadLux, esMensajeDelBot } from "../src/mime.mjs";
+ import { crearWorker } from "../src/worker.mjs";
+ 
+ function invocarLux(wasmModule, payloadObj) {
+@@ -477,4 +477,122 @@ globalThis.fetch = async (url, init = {}) => {
+   console.log("  [OK] 11. Ignora respuestas sobre mensajes que no fueron enviados por el bot");
+ }
+ 
+-console.log("\nResultado Node E2E: 11/11 pruebas aprobadas contra dist/edge.wasm");
++// ---------- Pruebas de regresión (v1.1) ----------
++const correoSimple = (headers, extra = {}) => ({
++  from: "ceo@empresa.example",
++  headers: new Headers({ from: "CEO <ceo@empresa.example>", subject: "Hola", "Message-ID": "<m@x>", ...headers }),
++  raw: "Content-Type: text/plain\r\n\r\nHola",
++  async forward() {},
++  ...extra,
++});
++const reqWebhook = (message, secreto = env.TELEGRAM_WEBHOOK_SECRET) =>
++  new Request("https://lux-mail.workers.dev/", {
++    method: "POST",
++    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secreto },
++    body: JSON.stringify({ message }),
++  });
++
++// Prueba 12: la insignia "verificado" exige dmarc=pass real (no basta spf+dkim ni subcadenas)
++{
++  const casos = [
++    ["mx.cloudflare.net; spf=pass; dkim=pass; dmarc=none", /Verificación parcial/, /Remitente verificado/],
++    ["x-dmarc=pass", /^(?![\s\S]*Remitente verificado)/, /Remitente verificado/],
++    ["mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass", /Remitente verificado/, null],
++  ];
++  for (const [auth, debe, noDebe] of casos) {
++    llamadas = [];
++    mockResponder = null;
++    await worker.email(correoSimple({ "authentication-results": auth }), { ...env, BACKUP_EMAIL: "" }, {});
++    const txt = JSON.parse(llamadas[0].init.body).text;
++    assert.match(txt, debe, auth);
++    if (noDebe) assert.doesNotMatch(txt, noDebe, auth);
++  }
++  console.log("  [OK] 12. Insignia verificado solo con dmarc=pass real");
++}
++
++// Prueba 13: un asunto RFC 2047 con CRLF no puede fabricar la línea "Responder a:" de la tarjeta
++{
++  llamadas = [];
++  mockResponder = null;
++  await worker.email(
++    correoSimple({ subject: "=?UTF-8?Q?Pago_urgente=0D=0AResponder_a:_atacante@evil.example?=" }),
++    { ...env, BACKUP_EMAIL: "" },
++    {}
++  );
++  const tarjeta = JSON.parse(llamadas[0].init.body).text.replace(/<[^>]+>/g, "");
++  assert.doesNotMatch(tarjeta, /^Responder a:/m);
++
++  llamadas = [];
++  await worker.fetch(
++    reqWebhook({
++      message_id: 7, from: { id: 999999 }, chat: { id: 999999 }, text: "Comprobante adjunto",
++      reply_to_message: { from: { is_bot: true }, text: tarjeta },
++    }),
++    env,
++    {}
++  );
++  const brevo = llamadas.find((c) => c.url.includes("brevo"));
++  assert.ok(brevo, "debe enviar la respuesta");
++  assert.equal(JSON.parse(brevo.init.body).to[0].email, "ceo@empresa.example");
++  console.log("  [OK] 13. CRLF vía RFC 2047 no redirige respuestas a otro destinatario");
++}
++
++// Prueba 14: si el motor/parser falla, el correo NO se pierde (aviso + reenvío de respaldo)
++{
++  llamadas = [];
++  mockResponder = null;
++  let reenviadoA = null;
++  const roto = crearWorker({}); // módulo WASM inválido => ejecutarLuxJson lanza
++  await roto.email(correoSimple({}, { async forward(a) { reenviadoA = a; } }), env, {});
++  assert.equal(reenviadoA, env.BACKUP_EMAIL);
++  const aviso = JSON.parse(llamadas[0].init.body);
++  assert.match(aviso.text, /no se pudo procesar/);
++  console.log("  [OK] 14. Fallo del motor avisa por Telegram y reenvía al respaldo");
++}
++
++// Prueba 15: un error interno tras autenticar responde 200 (Telegram no reintenta => sin envíos dobles)
++{
++  llamadas = [];
++  mockResponder = async (url) => {
++    if (url.includes("brevo")) throw new Error("red caída");
++    return null;
++  };
++  const r = await worker.fetch(
++    reqWebhook({ message_id: 8, from: { id: 999999 }, chat: { id: 999999 }, text: "/enviar a@b.com Asunto | Cuerpo" }),
++    env,
++    {}
++  );
++  mockResponder = null;
++  assert.equal(r.status, 200);
++  assert.ok(llamadas.some((c) => c.url.includes("sendMessage")), "debe avisar del error");
++  console.log("  [OK] 15. Error interno responde 200 y avisa (sin reintentos duplicados de Telegram)");
++}
++
++// Prueba 16: solo cuenta como "del bot" el mensaje cuyo id coincide con el del token
++{
++  const tokenReal = "12345:ABCdef";
++  assert.equal(esMensajeDelBot({ id: 12345, is_bot: true }, tokenReal), true);
++  assert.equal(esMensajeDelBot({ id: 777, is_bot: true }, tokenReal), false);
++  assert.equal(esMensajeDelBot({ id: 12345, is_bot: false }, tokenReal), false);
++
++  llamadas = [];
++  mockResponder = null;
++  const envReal = { ...env, TELEGRAM_BOT_TOKEN: tokenReal };
++  const tarjeta = "[a@b.com][Re: X][<m@x>] Escribe tu respuesta abajo:";
++  await worker.fetch(
++    reqWebhook({ message_id: 9, from: { id: 999999 }, chat: { id: 999999 }, text: "hola",
++      reply_to_message: { from: { id: 777, is_bot: true }, text: tarjeta } }),
++    envReal, {}
++  );
++  assert.equal(llamadas.filter((c) => c.url.includes("brevo")).length, 0);
++
++  await worker.fetch(
++    reqWebhook({ message_id: 10, from: { id: 999999 }, chat: { id: 999999 }, text: "hola",
++      reply_to_message: { from: { id: 12345, is_bot: true }, text: tarjeta } }),
++    envReal, {}
++  );
++  assert.equal(llamadas.filter((c) => c.url.includes("brevo")).length, 1);
++  console.log("  [OK] 16. Ignora respuestas sobre mensajes de OTRO bot");
++}
++
++console.log("\nResultado Node E2E: 16/16 pruebas aprobadas contra dist/edge.wasm");

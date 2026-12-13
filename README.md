@@ -1,12 +1,12 @@
 # lux-mail
 
-Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v4.8.0](https://github.com/carc3lt1/lux-carc)** compilado a WebAssembly (`dist/edge.wasm`).
+Puente bidireccional **Cloudflare Email Routing ↔ Telegram** impulsado por **[Lux v5.0.1](https://github.com/carc3lt1/lux-carc)** compilado a WebAssembly (`dist/edge.wasm`).
 
 ## Características
-- **Motor puro en Lux (`src/motor.lux`, 0 imports):** extractor HTML con descarte de `<style>`/`<script>`/comentarios y entidades, recorte de hilos citados, detección OTP/2FA endurecida (ignora URLs/precios/fechas, soporta `482-915` y correos solo-HTML), verificación `SPF/DKIM/DMARC`, soporte `Reply-To` y parser de `/enviar`.
-- **Puente WASI + Edge endurecido (`src/edge.lux`, `src/bridge.js`):** lectura multi-bloque UTF-8, validación de descriptores/límites de memoria WASI, parser MIME recursivo con límites globales (`64` partes, `10` adjuntos, `15 MB` acumulados) y sanitización de nombres, botón OTP de 1 toque (`copy_text`), *swipe-reply* directo con preservación de hilos (`In-Reply-To`/`References`), adjuntos entrantes/salientes, webhook *fail-closed* con firma (`X-Telegram-Bot-Api-Secret-Token`), límite de payload (`128 KB`), validación de usuario (`from.id`) y origen bot en respuestas, y respaldo DMARC automático vía Brevo.
+- **Motor puro en Lux (`src/motor.lux`, 0 imports):** extractor HTML con descarte de `<style>`/`<script>`/comentarios y entidades, recorte de hilos citados, detección OTP/2FA endurecida (ignora URLs/precios/fechas, soporta `482-915` y correos solo-HTML), verificación `SPF/DKIM/DMARC` (la insignia ✅ exige `dmarc=pass`), soporte `Reply-To` y parser de `/enviar`.
+- **Puente WASI + Edge endurecido (`src/edge.lux`, `src/worker.mjs`, `src/mime.mjs`; el puente WASI `dist/edge.mjs` lo genera Lux con `--target edge`):** lectura multi-bloque UTF-8, validación de descriptores/límites de memoria WASI, parser MIME recursivo con límites globales (`64` partes, `10` adjuntos, `15 MB` acumulados) y sanitización de nombres, botón OTP de 1 toque (`copy_text`), *swipe-reply* directo con preservación de hilos (`In-Reply-To`/`References`), adjuntos entrantes/salientes, webhook *fail-closed* con firma (`X-Telegram-Bot-Api-Secret-Token`), límite de payload (`128 KB`), validación de usuario (`from.id`) y origen bot en respuestas, y respaldo DMARC automático vía Brevo.
 - **Integridad y manifiesto (`lux.toml`, `lux.sello`):** compilación declarativa con permisos mínimos (`consola,teclado`), sello criptográfico Ed25519 verificado contra clave pública anclada y auditoría estricta de imports WASI (`fd_write`, `fd_read`).
-- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA con `timeout-minutes: 10`, descarga de Lux `v4.8.0` validada por SHA-256, clave Ed25519 aislada con borrado automático, 8 pruebas unitarias en Lux + 11 pruebas E2E en Node, auditoría WASI, atestación oficial **SLSA v1** vía Sigstore (`actions/attest-build-provenance`) y despliegue reproducible en Cloudflare Workers con Wrangler bloqueado en `package-lock.json`.
+- **Despliegue automático endurecido:** GitHub Actions fijadas por SHA con `timeout-minutes: 10`, descarga de Lux `v5.0.1` validada por SHA-256 (hash fijado en el workflow), clave Ed25519 aislada con borrado automático, 11 pruebas unitarias en Lux + 16 pruebas E2E en Node, auditoría WASI, atestación oficial **SLSA v1** vía Sigstore (`actions/attest-build-provenance`) y despliegue reproducible en Cloudflare Workers con Wrangler bloqueado en `package-lock.json`.
 
 ## Despliegue rápido (Fork)
 
@@ -59,7 +59,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
 ## Desarrollo y pruebas locales
 
 ~~~bash
-# Compilar con lux.toml y correr pruebas Lux (8) + Node E2E (11)
+# Compilar con lux.toml y correr pruebas Lux (11) + Node E2E (16)
 npm run check
 
 # Compilar con sello Ed25519 y auditar el binario resultante
@@ -67,3 +67,12 @@ LUX_FIRMAR=1 ./build.sh
 lux verificar dist/edge.wasm --clave-publica "<@HEX_CONFIABLE>"
 lux inspeccionar dist/edge.wasm
 ~~~
+
+## Seguridad: qué garantiza y qué no
+
+- **Quién puede operar el bot:** solo el chat `TELEGRAM_CHAT_ID` y, en grupos, los IDs de `TELEGRAM_ALLOWED_USER_IDS`. El webhook falla cerrado sin `TELEGRAM_WEBHOOK_SECRET`.
+- **Respuestas a hilos:** el destinatario se lee del texto de la tarjeta que el propio bot envió. Las cabeceras del correo entrante (`From`, `Reply-To`, `Subject`) se aplanan a una sola línea antes de renderizarlas, para que un remitente no pueda fabricar líneas como `Responder a:`. Solo se aceptan respuestas sobre mensajes de **este** bot (el ID sale del token).
+- **Insignia «Remitente verificado»:** depende de la cabecera `Authentication-Results` que añade Cloudflare; exige `dmarc=pass`. Con SPF/DKIM válidos pero sin DMARC muestra «Verificación parcial».
+- **Sello Ed25519 (`lux.sello`):** se firma y verifica durante el despliegue; el Worker **no** lo comprueba en tiempo de ejecución. La procedencia verificable es la atestación SLSA (`gh attestation verify dist/edge.wasm --repo <tu-fork>`).
+- **Errores del webhook:** tras autenticar la petición se responde siempre `200`, porque Telegram reintenta cualquier respuesta no 2xx y eso duplicaría correos ya enviados. El fallo se avisa por chat.
+- **Límites:** correo entrante 20 MB, 64 partes MIME, 10 adjuntos (15 MB acumulados); adjunto saliente 10 MB; webhook 128 KB.

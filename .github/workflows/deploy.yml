@@ -10,7 +10,8 @@ permissions:
 
 env:
   LUX_VERSION: v5.0.1
-  LUX_SHA256: "f00f259e4fd9338d2eff0627b6daf5fe8773297d855d2b5587a4dfc688f40c7e"
+  # SHA-256 del binario publicado en el release de Lux (lux-linux-x86_64). Se verifica ANTES de ejecutarlo.
+  LUX_SHA256: "6a168b9abc21e099239c683dc540a05ab9e0ec9f9d7e56cb504634e130cb47ad"
 
 concurrency:
   group: lux-mail-production
@@ -38,14 +39,15 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Compilar Lux desde fuente (${LUX_VERSION})
+      - name: Descargar Lux ${{ env.LUX_VERSION }} y verificar SHA-256
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "${LUX_VERSION}" https://github.com/carc3lt1/lux-carc.git /tmp/lux-src || git clone --depth 1 https://github.com/carc3lt1/lux-carc.git /tmp/lux-src
-          cargo build --release --manifest-path /tmp/lux-src/Cargo.toml
-          cp /tmp/lux-src/target/release/lux ./lux
+          curl --fail --silent --show-error --location --retry 3 \
+            -o ./lux "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64"
+          echo "${LUX_SHA256}  ./lux" | sha256sum -c -
           chmod +x ./lux
-          ./lux --version
+          ./lux --version | grep -qx "lux ${LUX_VERSION#v}"
+
       - name: Compilar y firmar WASM con identidad aislada
         env:
           LUX_CLAVE_FIRMA_B64: ${{ secrets.LUX_CLAVE_FIRMA_B64 }}
@@ -95,7 +97,7 @@ jobs:
           LUX_TRUSTED_PUBKEY: ${{ vars.LUX_TRUSTED_PUBKEY }}
         run: |
           set -euo pipefail
-          test -s dist/edge.wasm && test -s dist/edge.mjs && test -s dist/edge.mjs
+          test -s dist/edge.wasm && test -s dist/edge.mjs
           if [ -z "${LUX_TRUSTED_PUBKEY:-}" ]; then
             echo "::error::Falta la variable obligatoria LUX_TRUSTED_PUBKEY."
             exit 1

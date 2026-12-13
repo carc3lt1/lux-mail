@@ -2,10 +2,6 @@
 
 const encoder = new TextEncoder();
 
-const MAX_OUTBOUND_ATT_BYTES = 10 * 1024 * 1024;
-const MAX_WASI_OUTPUT_BYTES = 1 * 1024 * 1024;
-const MAX_WEBHOOK_BYTES = 128 * 1024;
-const MAX_RAW_EMAIL_BYTES = 20 * 1024 * 1024;
 const MAX_MIME_PARTS = 64;
 const MAX_INBOUND_ATTACHMENTS = 10;
 const MAX_INBOUND_ATT_BYTES = 10 * 1024 * 1024;
@@ -31,82 +27,6 @@ function dividirEnBloquesUtf8(texto, maxBytes = 800) {
   }
   if (actual.length > 0) bloques.push(actual);
   return bloques;
-}
-
-// Ejecuta una llamada aislada al binario edge.wasm de Lux vía WASI stdin/stdout
-export function invocarLux(wasmModule, payloadObj) {
-  const json = JSON.stringify(payloadObj);
-  const trama = dividirEnBloquesUtf8(json, 800).join("\n") + "\n__FIN__\n";
-  const inputBuf = encoder.encode(trama);
-  let inputPos = 0;
-
-  const chunksSalida = [];
-  let totalOutputBytes = 0;
-  let memory;
-
-  const instance = new WebAssembly.Instance(wasmModule, {
-    wasi_snapshot_preview1: {
-      fd_write(fd, iovs, iovsLen, nwritten) {
-        if (fd !== 1 && fd !== 2) return 8; // WASI EBADF
-        const memLen = memory.buffer.byteLength;
-        if (iovs > memLen || iovsLen > 1024 || iovsLen * 8 > memLen - iovs || nwritten > memLen - 4) {
-          return 21; // WASI EFAULT
-        }
-        const view = new DataView(memory.buffer);
-        let written = 0;
-        for (let i = 0; i < iovsLen; i++) {
-          const ptr = view.getUint32(iovs + i * 8, true);
-          const len = view.getUint32(iovs + i * 8 + 4, true);
-          if (ptr > memLen || len > memLen - ptr) return 21;
-          if (fd === 1) {
-            totalOutputBytes += len;
-            if (totalOutputBytes > MAX_WASI_OUTPUT_BYTES) {
-              throw new Error("Salida WASI excede el límite permitido");
-            }
-            chunksSalida.push(new Uint8Array(memory.buffer.slice(ptr, ptr + len)));
-          }
-          written += len;
-        }
-        view.setUint32(nwritten, written, true);
-        return 0;
-      },
-      fd_read(fd, iovs, iovsLen, nread) {
-        if (fd !== 0) return 8; // WASI EBADF
-        const memLen = memory.buffer.byteLength;
-        if (iovs > memLen || iovsLen > 1024 || iovsLen * 8 > memLen - iovs || nread > memLen - 4) {
-          return 21; // WASI EFAULT
-        }
-        const view = new DataView(memory.buffer);
-        const memBytes = new Uint8Array(memory.buffer);
-        let total = 0;
-        for (let i = 0; i < iovsLen && inputPos < inputBuf.length; i++) {
-          const ptr = view.getUint32(iovs + i * 8, true);
-          const len = view.getUint32(iovs + i * 8 + 4, true);
-          if (ptr > memLen || len > memLen - ptr) return 21;
-          const n = Math.min(len, inputBuf.length - inputPos);
-          memBytes.set(inputBuf.subarray(inputPos, inputPos + n), ptr);
-          inputPos += n;
-          total += n;
-        }
-        view.setUint32(nread, total, true);
-        return 0;
-      },
-    },
-  });
-
-  memory = instance.exports.memory;
-  instance.exports._start();
-
-  const totalLen = chunksSalida.reduce((acc, c) => acc + c.length, 0);
-  const out = new Uint8Array(totalLen);
-  let offset = 0;
-  for (const c of chunksSalida) {
-    out.set(c, offset);
-    offset += c.length;
-  }
-
-  const textoSalida = decoder.decode(out).trim();
-  return JSON.parse(textoSalida);
 }
 
 // Comparación en tiempo constante para validar secretos del webhook
@@ -291,6 +211,25 @@ export function esUsuarioTelegramAutorizado(env, chatId, fromUser) {
   // En grupos o supergrupos (chat_id negativo) es obligatorio definir TELEGRAM_ALLOWED_USER_IDS
   if (chatId.startsWith("-")) return false;
   return fromId === chatId;
+}
+
+export function escaparHtml(texto) {
+  return String(texto ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// ¿El mensaje respondido lo envió ESTE bot? `is_bot` por sí solo acepta a cualquier otro bot
+// del grupo. El id numérico del bot es el prefijo público del token ("123456:ABC...").
+export function esMensajeDelBot(fromUser, botToken) {
+  if (!fromUser || fromUser.is_bot !== true) return false;
+  const botId = String(botToken || "").split(":")[0];
+  if (/^\d+$/.test(botId) && fromUser.id != null) {
+    return String(fromUser.id) === botId;
+  }
+  return true;
 }
 
 export async function leerBytesConLimite(bodyInput, maxBytes, truncar = false) {

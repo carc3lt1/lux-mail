@@ -245,7 +245,9 @@ funcion limpiar_cuerpo_plano(cuerpo: texto) -> texto {
     si longitud(recortar(sin_citas)) == 0 {
         retorna ""
     }
-    sea sin_tags: texto = normalizar_lineas(extraer_texto_html(sin_citas))
+    // El texto plano NO se pasa por extraer_texto_html: se perdería "<usuario@dominio.com>" y un
+    // '<' suelto ("3 < 5") descartaría el resto del mensaje. El HTML ya llega convertido a texto.
+    sea sin_tags: texto = normalizar_lineas(sin_citas)
     si longitud(sin_tags) > 500 {
         sin_tags = subcadena(sin_tags, 0, 500) + "..."
     }
@@ -279,22 +281,48 @@ funcion limpiar_urls_para_otp(t: texto) -> texto {
     retorna unir(seguros, " ")
 }
 
+// Palabra completa: "pin" no debe coincidir con "shipping" ni "code" con "barcode".
+funcion contiene_palabra(t: texto, palabra: texto) -> booleano {
+    sea n: entero = longitud(t)
+    sea m: entero = longitud(palabra)
+    sea desde: entero = 0
+    mientras desde + m <= n {
+        sea pos: entero = buscar_texto_desde(t, palabra, desde)
+        si pos < 0 {
+            retorna falso
+        }
+        sea ant: texto = ""
+        si pos > 0 {
+            ant = subcadena(t, pos - 1, pos)
+        }
+        sea sig: texto = ""
+        si pos + m < n {
+            sig = subcadena(t, pos + m, pos + m + 1)
+        }
+        si no es_letra_ascii(ant) y no es_letra_ascii(sig) {
+            retorna verdadero
+        }
+        desde = pos + 1
+    }
+    retorna falso
+}
+
 funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
     sea combinado: texto = limpiar_urls_para_otp(asunto + " " + cuerpo)
     sea min: texto = a_minusculas(combinado)
     sea contexto: booleano = contiene_texto(min, "código")
         o contiene_texto(min, "codigo")
-        o contiene_texto(min, "code")
-        o contiene_texto(min, "otp")
+        o contiene_palabra(min, "code")
+        o contiene_palabra(min, "otp")
         o contiene_texto(min, "verific")
-        o contiene_texto(min, "token")
-        o contiene_texto(min, "pin")
+        o contiene_palabra(min, "token")
+        o contiene_palabra(min, "pin")
         o contiene_texto(min, "clave")
         o contiene_texto(min, "acceso")
-        o contiene_texto(min, "login")
+        o contiene_palabra(min, "login")
         o contiene_texto(min, "autentic")
-        o contiene_texto(min, "2fa")
-        o contiene_texto(min, "mfa")
+        o contiene_palabra(min, "2fa")
+        o contiene_palabra(min, "mfa")
         o contiene_texto(min, "passcode")
         o contiene_texto(min, "confirmac")
         o contiene_texto(min, "un solo uso")
@@ -375,6 +403,26 @@ funcion detectar_otp(asunto: texto, cuerpo: texto) -> texto {
     retorna candidato_corto
 }
 
+// Resultado del PRIMER segmento "<metodo>=<valor>" de un Authentication-Results (segmentos
+// separados por ';'). Exige el método al inicio del segmento, así "x-dmarc=pass" o
+// "dmarc=none, y; dmarc=pass" no se confunden con un "dmarc=pass" real.
+funcion resultado_metodo(auth_min: texto, metodo: texto) -> texto {
+    sea segmentos: lista<texto> = dividir(auth_min, ";")
+    sea prefijo: texto = metodo + "="
+    para seg en segmentos {
+        sea s: texto = recortar(seg)
+        si empieza_con_txt(s, prefijo) {
+            sea resto: texto = recortar(subcadena(s, longitud(prefijo), longitud(s)))
+            sea palabras: lista<texto> = dividir(resto, " ")
+            si longitud(palabras) == 0 {
+                retorna ""
+            }
+            retorna recortar(palabras[0])
+        }
+    }
+    retorna ""
+}
+
 funcion evaluar_autenticacion(auth_results: texto) -> mapa<texto> {
     sea res: mapa<texto> = {}
     sea limpio: texto = recortar(auth_results)
@@ -385,17 +433,20 @@ funcion evaluar_autenticacion(auth_results: texto) -> mapa<texto> {
     }
 
     sea min: texto = a_minusculas(limpio)
-    sea dmarc_fail: booleano = contiene_texto(min, "dmarc=fail")
-    sea spf_fail: booleano = contiene_texto(min, "spf=fail") o contiene_texto(min, "spf=softfail")
-    sea dkim_fail: booleano = contiene_texto(min, "dkim=fail")
-    sea dmarc_pass: booleano = contiene_texto(min, "dmarc=pass")
-    sea spf_pass: booleano = contiene_texto(min, "spf=pass")
-    sea dkim_pass: booleano = contiene_texto(min, "dkim=pass")
+    sea r_dmarc: texto = resultado_metodo(min, "dmarc")
+    sea r_spf: texto = resultado_metodo(min, "spf")
+    sea r_dkim: texto = resultado_metodo(min, "dkim")
+    sea dmarc_fail: booleano = r_dmarc == "fail"
+    sea spf_fail: booleano = r_spf == "fail" o r_spf == "softfail"
+    sea dkim_fail: booleano = r_dkim == "fail"
+    sea dmarc_pass: booleano = r_dmarc == "pass"
+    sea spf_pass: booleano = r_spf == "pass"
+    sea dkim_pass: booleano = r_dkim == "pass"
 
     si dmarc_fail o (spf_fail y dkim_fail) {
         res["estado"] = "alerta"
         res["linea"] = "\n<b>Seguridad:</b> ⚠️ Posible spoofing (falló SPF/DKIM/DMARC)"
-    } sino si dmarc_pass o (spf_pass y dkim_pass) {
+    } sino si dmarc_pass {
         res["estado"] = "verificado"
         res["linea"] = "\n<b>Seguridad:</b> ✅ Remitente verificado (SPF/DKIM/DMARC)"
     } sino si spf_pass o dkim_pass {
@@ -760,4 +811,44 @@ funcion prueba_respuesta_no_duplica_re() {
     sea r_res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(r_in)))
     afirmar_igual(r_res["asunto_respuesta"], "Re: Proyecto Lux")
     afirmar_igual(r_res["html_cuerpo"], "<p>Listo &amp; &lt;probado&gt;<br>Saludos</p>")
+}
+
+funcion prueba_autenticacion_estricta() {
+    sea casos: lista<texto> = [
+        "mx.cloudflare.net; spf=pass; dkim=pass; dmarc=none",
+        "mx.cloudflare.net; spf=pass; dkim=pass",
+        "mx.cloudflare.net; dmarc=none, x; dmarc=pass; spf=pass",
+        "x-dmarc=pass"
+    ]
+    sea esperados: lista<texto> = ["parcial", "parcial", "parcial", "desconocido"]
+    sea i: entero = 0
+    mientras i < longitud(casos) {
+        sea e: mapa<texto> = evaluar_autenticacion(casos[i])
+        afirmar_igual(e["estado"], esperados[i])
+        i = i + 1
+    }
+    sea ok: mapa<texto> = evaluar_autenticacion("mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass (p=reject)")
+    afirmar_igual(ok["estado"], "verificado")
+    sea mal: mapa<texto> = evaluar_autenticacion("mx.cloudflare.net; spf=softfail; dkim=fail; dmarc=pass")
+    afirmar_igual(mal["estado"], "alerta")
+}
+
+funcion prueba_texto_plano_conserva_menor_que() {
+    sea entrada: mapa<texto> = {}
+    entrada["accion"] = "correo_entrante"
+    entrada["remitente"] = "Cliente <c@empresa.example>"
+    entrada["asunto"] = "Consulta"
+    entrada["cuerpo_plano"] = "Escríbenos a <soporte@empresa.example> si 3 < 5 y te respondemos mañana."
+    entrada["tiene_html"] = "false"
+    entrada["ref_id"] = "<q@empresa.example>"
+    sea res: mapa<texto> = json_a_mapa(despachar(mapa_a_json(entrada)))
+    afirmar(contiene_texto(res["telegram_html"], "&lt;soporte@empresa.example&gt;"), "conserva el correo entre <>")
+    afirmar(contiene_texto(res["telegram_html"], "te respondemos mañana"), "no descarta el resto tras un '<'")
+}
+
+funcion prueba_otp_no_confunde_pin_en_shipping() {
+    afirmar_igual(detectar_otp("Tu envío (shipping)", "Número de pedido 483920 fue enviado por shipping."), "")
+    afirmar_igual(detectar_otp("Tu PIN", "Tu PIN es 483920."), "483920")
+    afirmar(contiene_palabra("mi pin 1234", "pin"), "pin como palabra")
+    afirmar(no contiene_palabra("shipping", "pin"), "pin dentro de shipping no cuenta")
 }

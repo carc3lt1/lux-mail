@@ -2,15 +2,14 @@ import { ejecutar } from "../dist/edge.mjs";
 
 const decoder = new TextDecoder("utf-8");
 const MAX_OUTBOUND_ATT_BYTES = 10 * 1024 * 1024;
-const MAX_WASI_OUTPUT_BYTES = 1 * 1024 * 1024;
 const MAX_WEBHOOK_BYTES = 128 * 1024;
 const MAX_RAW_EMAIL_BYTES = 20 * 1024 * 1024;
-const MAX_MIME_PARTS = 64;
-const MAX_INBOUND_ATTACHMENTS = 10;
-const MAX_INBOUND_ATT_BYTES = 10 * 1024 * 1024;
-const MAX_INBOUND_TOTAL_ATT_BYTES = 15 * 1024 * 1024;
 
-import { parsearMime, decodificarRfc2047, enmarcarPayloadLux, compararSecretoSeguro, bytesABase64, prepararHtmlParaLux, sanitizarNombreArchivo, sanitizarCabeceraLinea, esCorreoValido, esUsuarioTelegramAutorizado, leerBytesConLimite } from "./mime.mjs";
+import { parsearMime, decodificarRfc2047, enmarcarPayloadLux, compararSecretoSeguro, bytesABase64, prepararHtmlParaLux, sanitizarNombreArchivo, sanitizarCabeceraLinea, esCorreoValido, esUsuarioTelegramAutorizado, esMensajeDelBot, escaparHtml, leerBytesConLimite } from "./mime.mjs";
+
+// Las cabeceras decodificadas (RFC 2047) pueden traer CR/LF: se aplanan SIEMPRE antes de que
+// lleguen a la tarjeta de Telegram, de la que luego se re-parsean destinatario y asunto.
+const limpiarCabecera = (valor, max = 998) => sanitizarCabeceraLinea(decodificarRfc2047(valor), max);
 
 function extraerCorreoPuro(textoRemitente, respaldo = "") {
   const m = (textoRemitente || "").match(/<([^>\s]+@[^>\s]+)>/);
@@ -173,32 +172,65 @@ export function crearWorker(wasmModule) {
       const backupEmail = env.BACKUP_EMAIL;
       const senderEmail = env.SENDER_EMAIL || "noreply@example.com";
 
-      const headerFrom = decodificarRfc2047(message.headers.get("from") || message.from || "Desconocido");
-      const headerReplyTo = decodificarRfc2047(message.headers.get("reply-to") || "");
-      const headerSubject = decodificarRfc2047(message.headers.get("subject") || "Sin Asunto");
-      const messageId = message.headers.get("Message-ID") || message.headers.get("message-id") || "";
-      const authResults = message.headers.get("authentication-results") || "";
+      const headerFrom = limpiarCabecera(message.headers.get("from") || message.from || "Desconocido");
+      const headerReplyTo = limpiarCabecera(message.headers.get("reply-to") || "");
+      const headerSubject = limpiarCabecera(message.headers.get("subject") || "Sin Asunto", 250) || "Sin Asunto";
+      const messageId = sanitizarCabeceraLinea(
+        message.headers.get("Message-ID") || message.headers.get("message-id") || "",
+        250
+      );
+      // Solo la PRIMERA línea: el texto lo escribe Cloudflare, no el remitente.
+      const authResults = sanitizarCabeceraLinea(message.headers.get("authentication-results") || "", 500);
       const pureEmail = extraerCorreoPuro(headerReplyTo || headerFrom, message.from || "");
 
-      const rawLeido = await leerBytesConLimite(message.raw, MAX_RAW_EMAIL_BYTES, true);
-      const rawText = decoder.decode(rawLeido.bytes);
-      const mime = parsearMime(rawText, message.headers.get("content-type") || "");
+      // Si el parser o el motor Lux fallan, NO se pierde el correo: se avisa en texto plano
+      // y se sigue con el reenvío de respaldo (antes la excepción abortaba todo el handler).
+      let mime;
+      let resLux;
+      try {
+        const rawLeido = await leerBytesConLimite(message.raw, MAX_RAW_EMAIL_BYTES, true);
+        const rawText = decoder.decode(rawLeido.bytes);
+        mime = parsearMime(rawText, message.headers.get("content-type") || "");
 
-      const cuerpoParaLux = (mime.plainBody || "").slice(0, 8000);
-      const htmlParaLux =
-        !cuerpoParaLux.trim() && mime.htmlBody ? prepararHtmlParaLux(mime.htmlBody) : "";
+        const cuerpoParaLux = (mime.plainBody || "").slice(0, 8000);
+        const htmlParaLux =
+          !cuerpoParaLux.trim() && mime.htmlBody ? prepararHtmlParaLux(mime.htmlBody) : "";
 
-      const resLux = ejecutarLuxJson(wasmModule, {
-        accion: "correo_entrante",
-        remitente: headerFrom,
-        reply_to: headerReplyTo,
-        asunto: headerSubject,
-        cuerpo_plano: cuerpoParaLux,
-        cuerpo_html: htmlParaLux,
-        tiene_html: mime.htmlBody ? "true" : "false",
-        auth_results: authResults,
-        ref_id: messageId,
-      });
+        resLux = ejecutarLuxJson(wasmModule, {
+          accion: "correo_entrante",
+          remitente: headerFrom,
+          reply_to: headerReplyTo,
+          asunto: headerSubject,
+          cuerpo_plano: cuerpoParaLux,
+          cuerpo_html: htmlParaLux,
+          tiene_html: mime.htmlBody ? "true" : "false",
+          auth_results: authResults,
+          ref_id: messageId,
+        });
+      } catch (err) {
+        console.log("Fallo procesando el correo entrante:", err && err.message ? err.message : err);
+        try {
+          await enviarMensajeTelegram(botToken, {
+            chat_id: chatId,
+            text:
+              "⚠️ <b>Correo recibido, pero no se pudo procesar</b>\n" +
+              `<b>De:</b> <code>${escaparHtml(headerFrom)}</code>\n` +
+              `<b>Asunto:</b> <code>${escaparHtml(headerSubject)}</code>\n` +
+              "Revisa la copia de respaldo.",
+            parse_mode: "HTML",
+          });
+        } catch {
+          console.log("Fallo al contactar Telegram.");
+        }
+        if (backupEmail) {
+          try {
+            await message.forward(backupEmail);
+          } catch {
+            console.log("Fallo el reenvío de respaldo tras error de procesamiento.");
+          }
+        }
+        return;
+      }
 
       const filasBotones = [];
       if (resLux.otp && resLux.otp.length > 0) {
@@ -276,8 +308,8 @@ export function crearWorker(wasmModule) {
         }
 
         const statusNotice = fallbackOk
-          ? `🔄 <b>Reenvío DMARC Recuperado</b>\nCloudflare bloqueó el reenvío nativo de <code>${resLux.safe_from}</code>, pero se entregó exitosamente una copia de respaldo a <code>${backupEmail}</code> vía Brevo SMTP.`
-          : `⚠️ <b>Error Crítico de Reenvío</b>\nNo se pudo entregar la copia a <code>${backupEmail}</code> ni por Cloudflare ni por el fallback de Brevo.`;
+          ? `🔄 <b>Reenvío DMARC Recuperado</b>\nCloudflare bloqueó el reenvío nativo de <code>${resLux.safe_from}</code>, pero se entregó exitosamente una copia de respaldo a <code>${escaparHtml(backupEmail)}</code> vía Brevo SMTP.`
+          : `⚠️ <b>Error Crítico de Reenvío</b>\nNo se pudo entregar la copia a <code>${escaparHtml(backupEmail)}</code> ni por Cloudflare ni por el fallback de Brevo.`;
 
         await enviarMensajeTelegram(botToken, {
           chat_id: chatId,
@@ -403,7 +435,7 @@ export function crearWorker(wasmModule) {
           if (!text && !tieneAdjunto) return new Response("OK", { status: 200 });
 
           // 2.1 Respuesta Nativa (Force Reply o Swipe-Reply directo sobre tarjeta del bot)
-          if (msg.reply_to_message && msg.reply_to_message.from?.is_bot === true) {
+          if (msg.reply_to_message && esMensajeDelBot(msg.reply_to_message.from, botToken)) {
             const replyMsg = msg.reply_to_message.text || "";
             const meta = extraerMetaRespuesta(replyMsg);
             if (meta) {
@@ -476,6 +508,11 @@ export function crearWorker(wasmModule) {
               texto: text,
             });
 
+            // Doble validación: el motor Lux es laxo con el destinatario; aquí se exige RFC-ish estricto.
+            if (resLux.ok === "true" && !esCorreoValido(resLux.para)) {
+              resLux.ok = "false";
+              resLux.error = "⚠️ <b>Correo destino inválido.</b>\nEjemplo: <code>/enviar usuario@dominio.com Asunto | Mensaje</code>";
+            }
             if (resLux.ok !== "true") {
               await enviarMensajeTelegram(botToken, {
                 chat_id: chatId,
@@ -522,27 +559,21 @@ export function crearWorker(wasmModule) {
         }
 
         return new Response("OK", { status: 200 });
-      } catch {
-        return new Response("Error interno", { status: 500 });
+      } catch (err) {
+        // Importante: NO devolver 5xx. Telegram reintenta toda actualización que no recibe 2xx,
+        // y si el correo ya salió por Brevo antes del fallo, el reintento lo enviaría DOS veces.
+        console.log("Error procesando webhook:", err && err.message ? err.message : err);
+        try {
+          await enviarMensajeTelegram(botToken, {
+            chat_id: chatId,
+            text: "❌ Error interno procesando tu mensaje. Verifica si la acción se completó antes de reintentar.",
+          });
+        } catch {
+          /* sin más recursos: se registra y se responde 200 igualmente */
+        }
+        return new Response("OK", { status: 200 });
       }
     },
   };
 }
 
-let _wasmCache = null;
-
-function _resolverWasm(env) {
-  if (env && env.EDGE_WASM) return env.EDGE_WASM;
-  return _wasmCache;
-}
-
-export default {
-  async fetch(request, env, ctx) {
-    const w = crearWorker(_resolverWasm(env));
-    return w.fetch(request, env, ctx);
-  },
-  async email(message, env, ctx) {
-    const w = crearWorker(_resolverWasm(env));
-    if (w.email) return w.email(message, env, ctx);
-  },
-};

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { ejecutar } from "../dist/edge.mjs";
-import { parsearMime, enmarcarPayloadLux } from "../src/mime.mjs";
+import { parsearMime, enmarcarPayloadLux, esMensajeDelBot } from "../src/mime.mjs";
 import { crearWorker } from "../src/worker.mjs";
 
 function invocarLux(wasmModule, payloadObj) {
@@ -477,4 +477,122 @@ globalThis.fetch = async (url, init = {}) => {
   console.log("  [OK] 11. Ignora respuestas sobre mensajes que no fueron enviados por el bot");
 }
 
-console.log("\nResultado Node E2E: 11/11 pruebas aprobadas contra dist/edge.wasm");
+// ---------- Pruebas de regresión (v1.1) ----------
+const correoSimple = (headers, extra = {}) => ({
+  from: "ceo@empresa.example",
+  headers: new Headers({ from: "CEO <ceo@empresa.example>", subject: "Hola", "Message-ID": "<m@x>", ...headers }),
+  raw: "Content-Type: text/plain\r\n\r\nHola",
+  async forward() {},
+  ...extra,
+});
+const reqWebhook = (message, secreto = env.TELEGRAM_WEBHOOK_SECRET) =>
+  new Request("https://lux-mail.workers.dev/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secreto },
+    body: JSON.stringify({ message }),
+  });
+
+// Prueba 12: la insignia "verificado" exige dmarc=pass real (no basta spf+dkim ni subcadenas)
+{
+  const casos = [
+    ["mx.cloudflare.net; spf=pass; dkim=pass; dmarc=none", /Verificación parcial/, /Remitente verificado/],
+    ["x-dmarc=pass", /^(?![\s\S]*Remitente verificado)/, /Remitente verificado/],
+    ["mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass", /Remitente verificado/, null],
+  ];
+  for (const [auth, debe, noDebe] of casos) {
+    llamadas = [];
+    mockResponder = null;
+    await worker.email(correoSimple({ "authentication-results": auth }), { ...env, BACKUP_EMAIL: "" }, {});
+    const txt = JSON.parse(llamadas[0].init.body).text;
+    assert.match(txt, debe, auth);
+    if (noDebe) assert.doesNotMatch(txt, noDebe, auth);
+  }
+  console.log("  [OK] 12. Insignia verificado solo con dmarc=pass real");
+}
+
+// Prueba 13: un asunto RFC 2047 con CRLF no puede fabricar la línea "Responder a:" de la tarjeta
+{
+  llamadas = [];
+  mockResponder = null;
+  await worker.email(
+    correoSimple({ subject: "=?UTF-8?Q?Pago_urgente=0D=0AResponder_a:_atacante@evil.example?=" }),
+    { ...env, BACKUP_EMAIL: "" },
+    {}
+  );
+  const tarjeta = JSON.parse(llamadas[0].init.body).text.replace(/<[^>]+>/g, "");
+  assert.doesNotMatch(tarjeta, /^Responder a:/m);
+
+  llamadas = [];
+  await worker.fetch(
+    reqWebhook({
+      message_id: 7, from: { id: 999999 }, chat: { id: 999999 }, text: "Comprobante adjunto",
+      reply_to_message: { from: { is_bot: true }, text: tarjeta },
+    }),
+    env,
+    {}
+  );
+  const brevo = llamadas.find((c) => c.url.includes("brevo"));
+  assert.ok(brevo, "debe enviar la respuesta");
+  assert.equal(JSON.parse(brevo.init.body).to[0].email, "ceo@empresa.example");
+  console.log("  [OK] 13. CRLF vía RFC 2047 no redirige respuestas a otro destinatario");
+}
+
+// Prueba 14: si el motor/parser falla, el correo NO se pierde (aviso + reenvío de respaldo)
+{
+  llamadas = [];
+  mockResponder = null;
+  let reenviadoA = null;
+  const roto = crearWorker({}); // módulo WASM inválido => ejecutarLuxJson lanza
+  await roto.email(correoSimple({}, { async forward(a) { reenviadoA = a; } }), env, {});
+  assert.equal(reenviadoA, env.BACKUP_EMAIL);
+  const aviso = JSON.parse(llamadas[0].init.body);
+  assert.match(aviso.text, /no se pudo procesar/);
+  console.log("  [OK] 14. Fallo del motor avisa por Telegram y reenvía al respaldo");
+}
+
+// Prueba 15: un error interno tras autenticar responde 200 (Telegram no reintenta => sin envíos dobles)
+{
+  llamadas = [];
+  mockResponder = async (url) => {
+    if (url.includes("brevo")) throw new Error("red caída");
+    return null;
+  };
+  const r = await worker.fetch(
+    reqWebhook({ message_id: 8, from: { id: 999999 }, chat: { id: 999999 }, text: "/enviar a@b.com Asunto | Cuerpo" }),
+    env,
+    {}
+  );
+  mockResponder = null;
+  assert.equal(r.status, 200);
+  assert.ok(llamadas.some((c) => c.url.includes("sendMessage")), "debe avisar del error");
+  console.log("  [OK] 15. Error interno responde 200 y avisa (sin reintentos duplicados de Telegram)");
+}
+
+// Prueba 16: solo cuenta como "del bot" el mensaje cuyo id coincide con el del token
+{
+  const tokenReal = "12345:ABCdef";
+  assert.equal(esMensajeDelBot({ id: 12345, is_bot: true }, tokenReal), true);
+  assert.equal(esMensajeDelBot({ id: 777, is_bot: true }, tokenReal), false);
+  assert.equal(esMensajeDelBot({ id: 12345, is_bot: false }, tokenReal), false);
+
+  llamadas = [];
+  mockResponder = null;
+  const envReal = { ...env, TELEGRAM_BOT_TOKEN: tokenReal };
+  const tarjeta = "[a@b.com][Re: X][<m@x>] Escribe tu respuesta abajo:";
+  await worker.fetch(
+    reqWebhook({ message_id: 9, from: { id: 999999 }, chat: { id: 999999 }, text: "hola",
+      reply_to_message: { from: { id: 777, is_bot: true }, text: tarjeta } }),
+    envReal, {}
+  );
+  assert.equal(llamadas.filter((c) => c.url.includes("brevo")).length, 0);
+
+  await worker.fetch(
+    reqWebhook({ message_id: 10, from: { id: 999999 }, chat: { id: 999999 }, text: "hola",
+      reply_to_message: { from: { id: 12345, is_bot: true }, text: tarjeta } }),
+    envReal, {}
+  );
+  assert.equal(llamadas.filter((c) => c.url.includes("brevo")).length, 1);
+  console.log("  [OK] 16. Ignora respuestas sobre mensajes de OTRO bot");
+}
+
+console.log("\nResultado Node E2E: 16/16 pruebas aprobadas contra dist/edge.wasm");
