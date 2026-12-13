@@ -1,3 +1,4 @@
+import wasmModule from "../dist/edge.wasm";
 import { ejecutar } from "../dist/edge.mjs";
 
 const decoder = new TextDecoder("utf-8");
@@ -529,19 +530,20 @@ export function crearWorker(wasmModule) {
   };
 }
 
-let _wasmCache = null;
+let _wasmCache = wasmModule;
 
 function _resolverWasm(env) {
   if (env && env.EDGE_WASM) return env.EDGE_WASM;
-  if (!_wasmCache) {
-    throw new Error("Configura env.EDGE_WASM o importa crearWorker(wasmModule)");
-  }
-  return _wasmCache;
+  return _wasmCache || wasmModule;
 }
 
 export default {
   async fetch(request, env, ctx) {
     const w = crearWorker(_resolverWasm(env));
     return w.fetch(request, env, ctx);
+  },
+  async email(message, env, ctx) {
+    const w = crearWorker(_resolverWasm(env));
+    if (w.email) return w.email(message, env, ctx);
   },
 };
