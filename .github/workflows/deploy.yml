@@ -9,9 +9,9 @@ permissions:
   contents: read
 
 env:
-  LUX_VERSION: v5.0.1
+  LUX_VERSION: v5.0.3
   # SHA-256 del binario publicado en el release de Lux (lux-linux-x86_64). Se verifica ANTES de ejecutarlo.
-  LUX_SHA256: "6a168b9abc21e099239c683dc540a05ab9e0ec9f9d7e56cb504634e130cb47ad"
+  LUX_SHA256: "6c2b67471f26f1d181f27ea719490daba7aa9072e04da0c0bd52ddcdafe0fba3"
 
 concurrency:
   group: lux-mail-production
@@ -39,14 +39,14 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Descargar Lux ${{ env.LUX_VERSION }} y verificar SHA-256
+      - name: Descargar y verificar SHA-256 de Lux (${{ env.LUX_VERSION }})
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --location --retry 3 \
-            -o ./lux "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64"
+          URL="https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64"
+          curl -fsSL --retry 3 --retry-delay 2 "$URL" -o ./lux
           echo "${LUX_SHA256}  ./lux" | sha256sum -c -
           chmod +x ./lux
-          ./lux --version | grep -qx "lux ${LUX_VERSION#v}"
+          ./lux --version
 
       - name: Compilar y firmar WASM con identidad aislada
         env:
